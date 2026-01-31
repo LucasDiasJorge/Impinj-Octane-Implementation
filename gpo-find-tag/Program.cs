@@ -1,152 +1,177 @@
-﻿using Impinj.OctaneSdk; // Namespace principal do SDK
-using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using DesignPattern;  // Adicionando a diretiva 'using' correta
+﻿using Impinj.OctaneSdk;
 
-namespace Program
+namespace GpoFindTag;
+
+/// <summary>
+/// Ativa GPO quando encontra tags específicas.
+/// Útil pra acionar cancelas, alarmes, LEDs, etc.
+/// </summary>
+internal static class Program
 {
-    class Program
+    private const string ReaderIp = "10.0.1.151";
+    private const double TransmitPower = 10.0;
+    private const int GpoPulseDurationMs = 2000;
+    private const ushort GpoPort = 1;
+
+    private static readonly HashSet<string> TargetTags = new(StringComparer.OrdinalIgnoreCase)
     {
-        static async Task Main(string[] args)
+        "CC00 0000 0002 2024 0001 5011",
+        "E280 1190 A503 0068 DEE2 4611",
+        "E280 1190 A503 0063 9EF8 11E2"
+    };
+
+    private static readonly SemaphoreSlim GpoLock = new(1, 1);
+
+    public static void Main()
+    {
+        ImpinjReader reader = new ImpinjReader();
+
+        try
         {
-            string readerHostname = "10.0.1.151"; // Substitua pelo IP do seu leitor
+            ConnectToReader(reader);
+            ConfigureReader(reader);
+            RegisterEventHandlers(reader);
+            StartReading(reader);
 
-            // Lista de EPCs alvos
-            List<string> targetEpcs = new List<string>
-            {
-                "CC00 0000 0002 2024 0001 5011",
-                "E280 1190 A503 0068 DEE2 4611",
-                "E280 1190 A503 0063 9EF8 11E2"
-            };
+            WaitForUserInput();
 
-            ImpinjReader reader = new ImpinjReader();
-
-            try
-            {
-                Console.WriteLine("Conectando ao leitor...");
-                reader.Connect(readerHostname);
-
-                Console.WriteLine("Configurando o leitor...");
-                Settings settings = reader.QueryDefaultSettings();
-
-                settings.Report.Mode = ReportMode.Individual;
-                settings.Report.IncludeAntennaPortNumber = true;
-                settings.Report.IncludeFirstSeenTime = true;
-                settings.Antennas.DisableAll();
-                settings.Session = 1;
-                settings.Antennas.GetAntenna(1).IsEnabled = true;
-                settings.Antennas.GetAntenna(1).TxPowerInDbm = 10.0;
-                settings.Antennas.GetAntenna(3).IsEnabled = true;
-                settings.Antennas.GetAntenna(3).TxPowerInDbm = 10.0;
-                settings.Gpis.EnableAll();
-                
-                
-                reader.GpiChanged += (impinjReader, @event) =>
-                {
-                    Console.WriteLine(@event.PortNumber);
-                    Console.WriteLine(@event.State);
-                };
-
-                reader.TagsReported += (sender, report) => OnTagsReported(sender, report, targetEpcs, reader);
-                reader.ApplySettings(settings);
-
-                Console.WriteLine("Iniciando leitura...");
-                reader.Start();
-
-                Console.WriteLine("Pressione ENTER para parar a leitura...");
-                Console.ReadLine();
-
-                Console.WriteLine("Parando a leitura e desconectando...");
-                reader.Stop();
-                reader.Disconnect();
-            }
-            catch (OctaneSdkException ex)
-            {
-                Console.WriteLine($"Erro no SDK: {ex.Message}");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Erro geral: {ex.Message}");
-            }
+            StopAndDisconnect(reader);
         }
-
-        private static async void OnTagsReported(object sender, TagReport report, List<string> targetEpcs, ImpinjReader reader)
+        catch (OctaneSdkException exception)
         {
-            foreach (Tag tag in report)
+            Console.WriteLine($"Erro SDK: {exception.Message}");
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"Erro: {exception.Message}");
+        }
+    }
+
+    private static void ConnectToReader(ImpinjReader reader)
+    {
+        Console.WriteLine("Conectando ao leitor...");
+        reader.Connect(ReaderIp);
+    }
+
+    private static void ConfigureReader(ImpinjReader reader)
+    {
+        Settings settings = reader.QueryDefaultSettings();
+
+        settings.Report.Mode = ReportMode.Individual;
+        settings.Report.IncludeAntennaPortNumber = true;
+        settings.Report.IncludeFirstSeenTime = true;
+        settings.Session = 1;
+        settings.Gpis.EnableAll();
+
+        ConfigureAntennas(settings);
+
+        reader.ApplySettings(settings);
+    }
+
+    private static void ConfigureAntennas(Settings settings)
+    {
+        settings.Antennas.DisableAll();
+
+        settings.Antennas.GetAntenna(1).IsEnabled = true;
+        settings.Antennas.GetAntenna(1).TxPowerInDbm = TransmitPower;
+
+        settings.Antennas.GetAntenna(3).IsEnabled = true;
+        settings.Antennas.GetAntenna(3).TxPowerInDbm = TransmitPower;
+    }
+
+    private static void RegisterEventHandlers(ImpinjReader reader)
+    {
+        reader.GpiChanged += OnGpiChanged;
+        reader.TagsReported += OnTagsReported;
+    }
+
+    private static void OnGpiChanged(ImpinjReader sender, GpiEvent gpiEvent)
+    {
+        ushort portNumber = gpiEvent.PortNumber;
+        bool state = gpiEvent.State;
+        Console.WriteLine($"GPI {portNumber} -> {state}");
+    }
+
+    private static async void OnTagsReported(ImpinjReader sender, TagReport report)
+    {
+        foreach (Tag tag in report)
+        {
+            ProcessTag(tag);
+
+            if (IsTargetTag(tag))
             {
-                Console.WriteLine($"EPC: {tag.Epc}");
-                Console.WriteLine($"Antena: {tag.AntennaPortNumber}");
-                Console.WriteLine($"Primeira leitura: {tag.FirstSeenTime}");
-                Console.WriteLine("----");
-
-                if (targetEpcs.Contains(tag.Epc.ToString()))
-                {
-                    Console.WriteLine("EPC encontrado na lista de alvos. Ativando GPO 1 para HIGH.");
-
-                    Singleton singleton = Singleton.GetInstance();
-
-                    if (!singleton.IsGpoActive)
-                    {
-                        try
-                        {
-                            await singleton.GPOEvent(reader);
-                        }
-                        catch (OctaneSdkException ex)
-                        {
-                            Console.WriteLine($"Erro ao ativar GPO 1: {ex.Message}");
-                        }
-                    }
-                    else
-                    {
-                        Console.WriteLine("GPO 1 já está ativo. Não fazendo nada.");
-                    }
-                }
+                await ActivateGpoPulseAsync(sender);
             }
         }
     }
-}
 
-namespace DesignPattern
-{
-    class Singleton
+    private static void ProcessTag(Tag tag)
     {
-        private Singleton() { }
+        string epc = tag.Epc.ToString();
+        ushort antenna = tag.AntennaPortNumber;
+        Console.WriteLine($"EPC: {epc} | Antena: {antenna}");
+    }
 
-        private static Singleton? _instance;
-        private static readonly object _lock = new object();
+    private static bool IsTargetTag(Tag tag)
+    {
+        string epc = tag.Epc.ToString();
+        bool isTarget = TargetTags.Contains(epc);
 
-        public bool IsGpoActive { get; set; } = false;
-
-        public static Singleton GetInstance()
+        if (isTarget)
         {
-            if (_instance == null)
-            {
-                lock (_lock)
-                {
-                    if (_instance == null)
-                    {
-                        _instance = new Singleton();
-                    }
-                }
-            }
-            return _instance;
+            Console.WriteLine($">>> TAG ALVO ENCONTRADA: {epc}");
         }
 
-        public async Task GPOEvent(ImpinjReader reader)
-        {
-            if (!IsGpoActive)
-            {
-                reader.SetGpo(1, true);
-                Console.WriteLine("GPO 1 ativado para HIGH.");
-                IsGpoActive = true;
-                await Task.Delay(2000);
+        return isTarget;
+    }
 
-                reader.SetGpo(1, false);
-                Console.WriteLine("GPO 1 desativado para LOW.");
-                IsGpoActive = false;
-            }
+    private static async Task ActivateGpoPulseAsync(ImpinjReader reader)
+    {
+        bool acquired = await GpoLock.WaitAsync(0);
+
+        if (!acquired)
+        {
+            Console.WriteLine("GPO já ativo, ignorando...");
+            return;
+        }
+
+        try
+        {
+            await ExecuteGpoPulseAsync(reader);
+        }
+        finally
+        {
+            GpoLock.Release();
         }
     }
+
+    private static async Task ExecuteGpoPulseAsync(ImpinjReader reader)
+    {
+        Console.WriteLine($"GPO {GpoPort} -> HIGH");
+        reader.SetGpo(GpoPort, true);
+
+        await Task.Delay(GpoPulseDurationMs);
+
+        Console.WriteLine($"GPO {GpoPort} -> LOW");
+        reader.SetGpo(GpoPort, false);
+    }
+
+    private static void StartReading(ImpinjReader reader)
+    {
+        reader.Start();
+        Console.WriteLine("Procurando tags alvo... Pressione ENTER pra parar.");
+    }
+
+    private static void WaitForUserInput()
+    {
+        Console.ReadLine();
+    }
+
+    private static void StopAndDisconnect(ImpinjReader reader)
+    {
+        reader.Stop();
+        reader.Disconnect();
+    }
 }
+
+
