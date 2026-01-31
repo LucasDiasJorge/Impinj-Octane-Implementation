@@ -1,209 +1,299 @@
-﻿using Impinj.OctaneSdk;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
+﻿using Impinj.Helpers.Models;
+using Impinj.OctaneSdk;
 
-namespace ImpinjWriteTags
+namespace WriteTagData;
+
+/// <summary>
+/// Gravação de EPCs em tags RFID identificadas pelo TID.
+/// CUIDADO: sobrescreve o EPC da tag permanentemente.
+/// </summary>
+internal static class Program
 {
-    internal class Program
+    private const string ReaderIp = "10.0.1.122";
+    private const int TimeoutSeconds = 5;
+    private const double TransmitPower = 20.0;
+    private const double ReceiveSensitivity = -70.0;
+    private const ushort ActiveAntenna = 4;
+    private const int WriteOperationId = 1;
+
+    private static readonly Dictionary<string, TagEncodeInfo> TagsToEncode = new();
+    private static DateTime OperationStartTime;
+
+    public static void Main()
     {
+        LoadTagsFromFile("epcs.txt");
 
-        private readonly static ImpinjReader reader = new ImpinjReader();
-        private static Dictionary<string, TagEncode> TagsEncode = new Dictionary<string, TagEncode>();
-        private readonly static int TimeoutOp = 5;
-        private static DateTime StartedOp = DateTime.Now;
-
-        static void Main(string[] args)
+        if (TagsToEncode.Count == 0)
         {
-            PopulateDictonary();
-            //WriteTags();
+            PrintNoTagsConfiguredMessage();
+            return;
         }
 
-        static void PopulateDictonary()
+        ExecuteWriteOperation();
+    }
+
+    private static void LoadTagsFromFile(string filePath)
+    {
+        if (!File.Exists(filePath))
         {
-
-            string[] epcs = File.ReadAllLines("epcs.txt");
-
-            foreach (string? epc in epcs)
-            {
-
-                Console.WriteLine($"epc: {epc}");
-
-                // Criamos uma relação de EPCs a serem gravados
-                // TagsEncode.Add(TID to find, new TagEncode(CurrentEPC, TID, new EPC))
-                //TagsEncode.Add("E280110520007541DE0008B4", new TagEncode("303500000000000001010101", "E280110520007541DE0008B4", "303500000000000000000011"));
-            }
-
+            Console.WriteLine($"Arquivo {filePath} não encontrado.");
+            return;
         }
 
-        static void WriteTags()
+        string[] lines = File.ReadAllLines(filePath);
+
+        foreach (string line in lines)
         {
+            ProcessConfigLine(line);
+        }
+    }
 
-            Connect("10.0.1.122");
-            ApplySettings();
-            Start();
+    private static void ProcessConfigLine(string line)
+    {
+        bool isEmptyOrComment = string.IsNullOrWhiteSpace(line) || line.StartsWith('#');
 
-            Console.WriteLine("Coloque os tags na antena do leitor....");
-
-            while (TagsEncode.Count(x => x.Value.Encoded) != TagsEncode.Count())
-            {
-                Thread.Sleep(1000);
-
-                if (StartedOp.AddSeconds(TimeoutOp) < DateTime.Now) break;
-            }
-
-            Console.WriteLine("Operação concluída!");
-            Console.WriteLine();
-            Console.WriteLine(string.Format("{0} tags escritos, {1} erros", TagsEncode.Count(x => x.Value.Encoded), TagsEncode.Count(x => !x.Value.Encoded)));
-            Console.WriteLine();
-
-            foreach (KeyValuePair<string, TagEncode> entry in TagsEncode)
-            {
-                Console.WriteLine(string.Format("TID: {0}, Epc Atual: {1} => Novo EPC {2}, Codificado: {3}", entry.Key, entry.Value.CurrentEpc, entry.Value.NewEpc, entry.Value.Encoded ? "Sim" : "Não"));
-            }
-
-            Console.WriteLine();
-            Console.WriteLine("Pressione qualquer tecla para encerrar...");
-
-            Stop();
-            Disconnect();
+        if (isEmptyOrComment)
+        {
+            return;
         }
 
-        static void Connect(string host)
+        Console.WriteLine($"Linha carregada: {line}");
+        // Formato esperado: TID,EPC_ATUAL,NOVO_EPC
+    }
+
+    private static void PrintNoTagsConfiguredMessage()
+    {
+        Console.WriteLine("Nenhuma tag configurada pra gravação.");
+        Console.WriteLine("Adicione tags no arquivo epcs.txt ou modifique o código.");
+    }
+
+    private static void ExecuteWriteOperation()
+    {
+        ImpinjReader reader = new ImpinjReader();
+
+        try
         {
-            try
+            ConnectToReader(reader);
+            ConfigureReaderForWriting(reader);
+            RegisterEventHandlers(reader);
+            StartWriteProcess(reader);
+
+            WaitForWriteCompletion();
+
+            StopAndDisconnect(reader);
+            PrintWriteResults();
+        }
+        catch (OctaneSdkException exception)
+        {
+            Console.WriteLine($"Erro SDK: {exception.Message}");
+        }
+        catch (Exception exception)
+        {
+            Console.WriteLine($"Erro: {exception.Message}");
+        }
+    }
+
+    private static void ConnectToReader(ImpinjReader reader)
+    {
+        Console.WriteLine("Conectando ao leitor...");
+        reader.Connect(ReaderIp);
+    }
+
+    private static void ConfigureReaderForWriting(ImpinjReader reader)
+    {
+        Settings settings = reader.QueryDefaultSettings();
+
+        settings.Report.IncludeFastId = true;
+
+        settings.Antennas.DisableAll();
+        settings.Antennas.GetAntenna(ActiveAntenna).IsEnabled = true;
+        settings.Antennas.GetAntenna(ActiveAntenna).TxPowerInDbm = TransmitPower;
+        settings.Antennas.GetAntenna(ActiveAntenna).RxSensitivityInDbm = ReceiveSensitivity;
+
+        reader.ApplySettings(settings);
+    }
+
+    private static void RegisterEventHandlers(ImpinjReader reader)
+    {
+        reader.TagsReported += OnTagsReported;
+        reader.TagOpComplete += OnTagOperationComplete;
+    }
+
+    private static void OnTagsReported(ImpinjReader reader, TagReport report)
+    {
+        foreach (Tag tag in report)
+        {
+            ProcessDetectedTag(reader, tag);
+
+            if (IsOperationTimedOut())
             {
-                reader.Connect(host);
-                reader.TagsReported += TagsReported;
-                reader.TagOpComplete += TagOpComplete;
-            }
-            catch (OctaneSdkException e)
-            {
-                Console.WriteLine("Octane SDK exception: {0}", e.Message);
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine("Exception : {0}", e.Message);
+                break;
             }
         }
+    }
 
-        static void Disconnect()
+    private static void ProcessDetectedTag(ImpinjReader reader, Tag tag)
+    {
+        string tid = tag.Tid.ToHexString();
+        string epc = tag.Epc.ToString();
+
+        Console.WriteLine($"Tag encontrada - EPC: {epc} | TID: {tid}");
+
+        if (ShouldEncodeTag(tid))
         {
-            if (reader.IsConnected)
-                reader.Disconnect();
+            InitiateWriteOperation(reader, tid);
+        }
+    }
+
+    private static bool ShouldEncodeTag(string tid)
+    {
+        if (!TagsToEncode.TryGetValue(tid, out TagEncodeInfo? tagInfo))
+        {
+            return false;
         }
 
-        static void ApplySettings()
+        return !tagInfo.Encoded;
+    }
+
+    private static void InitiateWriteOperation(ImpinjReader reader, string tid)
+    {
+        TagEncodeInfo tagInfo = TagsToEncode[tid];
+
+        Console.WriteLine($"Iniciando gravação: {tagInfo.CurrentEpc} -> {tagInfo.NewEpc}");
+
+        TagOpSequence writeSequence = CreateWriteSequence(tagInfo);
+        reader.AddOpSequence(writeSequence);
+    }
+
+    private static TagOpSequence CreateWriteSequence(TagEncodeInfo tagInfo)
+    {
+        TagOpSequence sequence = new TagOpSequence();
+
+        ConfigureTargetTag(sequence, tagInfo.Tid);
+        AddWriteOperation(sequence, tagInfo.NewEpc);
+
+        return sequence;
+    }
+
+    private static void ConfigureTargetTag(TagOpSequence sequence, string tid)
+    {
+        sequence.TargetTag.MemoryBank = MemoryBank.Tid;
+        sequence.TargetTag.BitPointer = 0;
+        sequence.TargetTag.Data = tid;
+    }
+
+    private static void AddWriteOperation(TagOpSequence sequence, string newEpc)
+    {
+        TagWriteOp writeOperation = new TagWriteOp
         {
-            try
-            {
-                Settings settings = reader.QueryDefaultSettings();
-                settings.Report.IncludeFastId = true;
-                settings.Antennas.DisableAll();
-                settings.Antennas.GetAntenna(4).IsEnabled = true;
-                settings.Antennas.GetAntenna(4).TxPowerInDbm = 20;
-                settings.Antennas.GetAntenna(4).RxSensitivityInDbm = -70;
-                reader.ApplySettings(settings);
-            }
-            catch (OctaneSdkException e)
-            {
-                Console.WriteLine("Octane SDK exception: {0}", e.Message);
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine("Exception : {0}", e.Message);
-            }
+            Id = WriteOperationId,
+            MemoryBank = MemoryBank.Epc,
+            Data = TagData.FromHexString(newEpc),
+            WordPointer = WordPointers.Epc
+        };
+
+        sequence.Ops.Add(writeOperation);
+    }
+
+    private static void OnTagOperationComplete(ImpinjReader reader, TagOpReport results)
+    {
+        foreach (TagOpResult result in results)
+        {
+            ProcessWriteResult(result);
+        }
+    }
+
+    private static void ProcessWriteResult(TagOpResult result)
+    {
+        if (result is not TagWriteOpResult writeResult)
+        {
+            return;
         }
 
-        static void Start()
+        if (writeResult.OpId != WriteOperationId)
         {
-            try
-            {
-                reader.Start();
-            }
-            catch (OctaneSdkException e)
-            {
-                Console.WriteLine("Octane SDK exception: {0}", e.Message);
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine("Exception : {0}", e.Message);
-            }
+            return;
         }
 
-        static void Stop()
+        string tid = writeResult.Tag.Tid.ToHexString();
+        UpdateTagEncodeStatus(tid, writeResult.Result);
+    }
+
+    private static void UpdateTagEncodeStatus(string tid, WriteResultStatus result)
+    {
+        if (!TagsToEncode.TryGetValue(tid, out TagEncodeInfo? tagInfo))
         {
-            reader.Stop();
+            return;
         }
 
-        static void AddTagToEncode(TagEncode tagEncode)
+        if (tagInfo.Encoded)
         {
-            try
-            {
-                // Criando uma nova sequencia de operação
-                TagOpSequence seq = new TagOpSequence();
-
-                // Definindo o tag de destino com base no TID
-                seq.TargetTag.MemoryBank = MemoryBank.Tid;
-                seq.TargetTag.BitPointer = 0;
-                seq.TargetTag.Data = tagEncode.Tid;
-
-                // Criando uma operação de escrita do banco de memória EPC
-                TagWriteOp writeEpc = new TagWriteOp();
-                writeEpc.Id = 1;
-                writeEpc.MemoryBank = MemoryBank.Epc;
-                writeEpc.Data = TagData.FromHexString(tagEncode.NewEpc);
-                writeEpc.WordPointer = WordPointers.Epc;
-                seq.Ops.Add(writeEpc);
-
-                reader.AddOpSequence(seq);
-            }
-            catch (Exception ex)
-            {
-                throw ex;
-            }
+            return;
         }
 
-        static void TagsReported(ImpinjReader reader, TagReport report)
+        if (result == WriteResultStatus.Success)
         {
-            foreach (Tag tag in report)
-            {
-                Console.WriteLine(string.Format("EPC: {0}, TID: {1} ", tag.Epc.ToHexString(), tag.Tid.ToHexString()));
-
-                if (TagsEncode.ContainsKey(tag.Tid.ToHexString()))
-                {
-                    TagEncode tagEnconde = TagsEncode[tag.Tid.ToHexString()];
-
-                    if (!tagEnconde.Encoded)
-                        AddTagToEncode(tagEnconde);
-                }
-                if (StartedOp.AddSeconds(TimeoutOp) < DateTime.Now) break;
-            }
+            tagInfo.Encoded = true;
+            Console.WriteLine($"Gravação OK: {tid}");
         }
-
-        static void TagOpComplete(ImpinjReader reader, TagOpReport results)
+        else
         {
-            foreach (TagOpResult result in results)
-            {
-                if (result is TagWriteOpResult)
-                {// Operação de escrita de tag concluída                    
-                    TagWriteOpResult writeResult = result as TagWriteOpResult;
-
-                    if (writeResult.OpId == 1)
-                    {
-                        string tid = writeResult.Tag.Tid.ToHexString();
-
-                        TagEncode tagEncode;
-
-                        if (TagsEncode.TryGetValue(tid, out tagEncode) && !tagEncode.Encoded)
-                        {
-                            if (writeResult.Result == WriteResultStatus.Success)
-                                TagsEncode[tid].Encoded = true;
-                        }
-                    }
-                }
-            }
+            Console.WriteLine($"Gravação falhou: {tid} - {result}");
         }
+    }
+
+    private static void StartWriteProcess(ImpinjReader reader)
+    {
+        Console.WriteLine("Coloque as tags na antena do leitor...");
+
+        OperationStartTime = DateTime.Now;
+        reader.Start();
+    }
+
+    private static void WaitForWriteCompletion()
+    {
+        while (HasPendingTags() && !IsOperationTimedOut())
+        {
+            Thread.Sleep(500);
+        }
+    }
+
+    private static bool HasPendingTags()
+    {
+        int pendingCount = TagsToEncode.Values.Count(tag => !tag.Encoded);
+        return pendingCount > 0;
+    }
+
+    private static bool IsOperationTimedOut()
+    {
+        DateTime timeoutTime = OperationStartTime.AddSeconds(TimeoutSeconds);
+        return DateTime.Now > timeoutTime;
+    }
+
+    private static void StopAndDisconnect(ImpinjReader reader)
+    {
+        reader.Stop();
+        reader.Disconnect();
+    }
+
+    private static void PrintWriteResults()
+    {
+        Console.WriteLine("\n=== RESULTADO ===");
+
+        int encodedCount = TagsToEncode.Values.Count(tag => tag.Encoded);
+        int failedCount = TagsToEncode.Values.Count(tag => !tag.Encoded);
+
+        Console.WriteLine($"Gravados: {encodedCount} | Falhas: {failedCount}");
+
+        foreach (KeyValuePair<string, TagEncodeInfo> entry in TagsToEncode)
+        {
+            PrintTagResult(entry.Key, entry.Value);
+        }
+    }
+
+    private static void PrintTagResult(string tid, TagEncodeInfo tagInfo)
+    {
+        string status = tagInfo.Encoded ? "OK" : "FALHOU";
+        Console.WriteLine($"[{status}] TID: {tid} | {tagInfo.CurrentEpc} -> {tagInfo.NewEpc}");
     }
 }
