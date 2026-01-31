@@ -1,73 +1,98 @@
-﻿using Impinj.OctaneSdk; // Namespace principal do SDK
-using System;
+﻿using Impinj.OctaneSdk;
 
-class Program
+namespace ReadProcessData;
+
+internal static class Program
 {
-    static void Main(string[] args)
-    {
-        // IP ou hostname do leitor R700
-        string readerHostname = "10.0.1.122"; // Substitua pelo IP ou nome do seu leitor
+    private const string ReaderIp = "10.0.1.122";
+    private const double TransmitPower = 30.0;
+    private const ushort ActiveAntenna = 4;
 
-        // Cria uma instância do leitor
+    public static void Main()
+    {
         ImpinjReader reader = new ImpinjReader();
 
         try
         {
-            // Conecta ao leitor
-            Console.WriteLine("Conectando ao leitor...");
-            reader.Connect(readerHostname);
+            ConnectToReader(reader);
+            ConfigureReader(reader);
+            RegisterTagHandler(reader);
+            StartReading(reader);
 
-            // Configura o leitor
-            Console.WriteLine("Configurando o leitor...");
-            Settings settings = reader.QueryDefaultSettings();
+            WaitForUserInput();
 
-            // Configuração básica:
-            settings.Report.Mode = ReportMode.Individual; // Relata cada etiqueta individualmente
-            settings.Report.IncludeAntennaPortNumber = true; // Inclui o número da antena no relatório
-            settings.Report.IncludeFirstSeenTime = true; // Inclui o timestamp no relatório
-
-            settings.Antennas.DisableAll();
-            settings.Session = 1; // Define a sessão do protocolo EPC Gen2
-            settings.Antennas.GetAntenna(4).IsEnabled = true; // Ativa a antena 4
-            settings.Antennas.GetAntenna(4).TxPowerInDbm = 30.0; // Define a potência de transmissão (em dBm)
-
-            // Define o evento de callback para quando etiquetas forem lidas
-            reader.TagsReported += OnTagsReported;
-
-            // Aplica as configurações no leitor
-            reader.ApplySettings(settings);
-
-            // Inicia o processo de leitura
-            Console.WriteLine("Iniciando leitura...");
-            reader.Start();
-
-            Console.WriteLine("Pressione ENTER para parar a leitura...");
-            Console.ReadLine();
-
-            // Para a leitura e desconecta do leitor
-            Console.WriteLine("Parando a leitura e desconectando...");
-            reader.Stop();
-            reader.Disconnect();
+            StopAndDisconnect(reader);
         }
-        catch (OctaneSdkException ex)
+        catch (OctaneSdkException exception)
         {
-            Console.WriteLine($"Erro no SDK: {ex.Message}");
+            Console.WriteLine($"Erro SDK: {exception.Message}");
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            Console.WriteLine($"Erro geral: {ex.Message}");
+            Console.WriteLine($"Erro: {exception.Message}");
         }
     }
 
-    // Callback para processar etiquetas lidas
-    private static void OnTagsReported(object sender, TagReport report)
+    private static void ConnectToReader(ImpinjReader reader)
+    {
+        Console.WriteLine("Conectando ao leitor...");
+        reader.Connect(ReaderIp);
+    }
+
+    private static void ConfigureReader(ImpinjReader reader)
+    {
+        Settings settings = reader.QueryDefaultSettings();
+        
+        settings.Report.Mode = ReportMode.Individual;
+        settings.Report.IncludeAntennaPortNumber = true;
+        settings.Report.IncludeFirstSeenTime = true;
+        settings.Session = 1;
+        
+        settings.Antennas.DisableAll();
+        settings.Antennas.GetAntenna(ActiveAntenna).IsEnabled = true;
+        settings.Antennas.GetAntenna(ActiveAntenna).TxPowerInDbm = TransmitPower;
+
+        reader.ApplySettings(settings);
+    }
+
+    private static void RegisterTagHandler(ImpinjReader reader)
+    {
+        reader.TagsReported += OnTagsReported;
+    }
+
+    private static void OnTagsReported(ImpinjReader sender, TagReport report)
     {
         foreach (Tag tag in report)
         {
-            Console.WriteLine($"EPC: {tag.Epc}");
-            Console.WriteLine($"Antena: {tag.AntennaPortNumber}");
-            Console.WriteLine($"Primeira leitura: {tag.FirstSeenTime}");
-            Console.WriteLine("----");
+            PrintTagInfo(tag);
         }
     }
+
+    private static void PrintTagInfo(Tag tag)
+    {
+        string epc = tag.Epc.ToString();
+        ushort antenna = tag.AntennaPortNumber;
+        string timestamp = tag.FirstSeenTime.ToString();
+
+        Console.WriteLine($"EPC: {epc} | Antena: {antenna} | {timestamp}");
+    }
+
+    private static void StartReading(ImpinjReader reader)
+    {
+        reader.Start();
+        Console.WriteLine("Lendo tags... Pressione ENTER pra parar.");
+    }
+
+    private static void WaitForUserInput()
+    {
+        Console.ReadLine();
+    }
+
+    private static void StopAndDisconnect(ImpinjReader reader)
+    {
+        reader.Stop();
+        reader.Disconnect();
+    }
 }
+
+
