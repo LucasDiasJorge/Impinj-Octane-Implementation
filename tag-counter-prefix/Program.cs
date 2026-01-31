@@ -1,85 +1,178 @@
 ﻿using Impinj.OctaneSdk;
-using System;
 using System.Collections.Concurrent;
-using System.Threading;
 
-namespace RFIDReader
+namespace TagCounterPrefix;
+
+/// <summary>
+/// Contador de tags únicas filtradas por prefixo do EPC.
+/// Exibe contagem periódica durante a leitura.
+/// </summary>
+internal static class Program
 {
-    class Program
+    private const double TransmitPower = 22.0;
+    private const int DisplayIntervalMs = 5000;
+    private const int MaxTagsToDisplay = 50;
+
+    private static readonly ConcurrentDictionary<string, bool> UniqueTags = new();
+    private static volatile bool IsRunning = true;
+    private static string ConfiguredPrefix = string.Empty;
+
+    public static void Main()
     {
-        static ConcurrentDictionary<string, bool> uniqueTags = new ConcurrentDictionary<string, bool>();
-        static ImpinjReader reader = new ImpinjReader();
-        static bool running = true;
-        static string configuredPrefix;
+        string readerIp = PromptForInput("IP do leitor", "10.0.1.122");
+        ConfiguredPrefix = PromptForInput("Prefixo das tags (ex: E280)", "");
 
-        static void Main(string[] args)
+        ImpinjReader reader = new ImpinjReader();
+
+        try
         {
-            Console.Write("Digite o prefixo das etiquetas a serem filtradas: ");
-            configuredPrefix = Console.ReadLine()?.Trim() ?? "";
+            ConnectToReader(reader, readerIp);
+            ConfigureReader(reader);
+            RegisterTagHandler(reader);
+            StartReading(reader);
+            StartDisplayThread();
 
-            Console.Write("Digite o IP do leitor: ");
-            string readerHostname = Console.ReadLine()?.Trim() ?? "10.0.1.122";
-            
-            try
-            {
-                Console.WriteLine("Conectando ao leitor...");
-                reader.Connect(readerHostname);
+            WaitForUserInput();
 
-                Console.WriteLine("Configurando o leitor...");
-                Settings settings = reader.QueryDefaultSettings();
-                settings.Report.Mode = ReportMode.Individual;
-                settings.Antennas.DisableAll();
-                settings.Antennas.GetAntenna(1).IsEnabled = true;
-                settings.Antennas.GetAntenna(1).TxPowerInDbm = 22.0;
-                settings.Antennas.GetAntenna(3).IsEnabled = true;
-                settings.Antennas.GetAntenna(3).TxPowerInDbm = 22.0;
-
-                reader.TagsReported += OnTagsReported;
-                reader.ApplySettings(settings);
-                reader.Start();
-
-                Thread displayThread = new Thread(DisplayTagCount);
-                displayThread.Start();
-
-                Console.WriteLine("Pressione ENTER para exibir os resultados finais e encerrar...");
-                Console.ReadLine();
-                running = false;
-
-                reader.Stop();
-                reader.Disconnect();
-                
-                Console.WriteLine("Resultado da contagem de etiquetas únicas:");
-                Console.WriteLine($"Total de etiquetas únicas com prefixo {configuredPrefix}: {uniqueTags.Count}");
-            }
-            catch (OctaneSdkException ex)
-            {
-                Console.WriteLine($"Erro no SDK: {ex.Message}");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Erro geral: {ex.Message}");
-            }
+            StopReading();
+            StopAndDisconnect(reader);
+            PrintFinalResults();
         }
-
-        private static void OnTagsReported(object sender, TagReport report)
+        catch (OctaneSdkException exception)
         {
-            foreach (Tag tag in report)
-            {
-                string epc = tag.Epc.ToString();
-                if (epc.StartsWith(configuredPrefix))
-                {
-                    uniqueTags.TryAdd(epc, true);
-                }
-            }
+            Console.WriteLine($"Erro SDK: {exception.Message}");
         }
-
-        private static void DisplayTagCount()
+        catch (Exception exception)
         {
-            while (running)
-            {
-                Console.WriteLine($"Total de etiquetas únicas com prefixo {configuredPrefix}: {uniqueTags.Count}");
-                Thread.Sleep(5000);
-            }
+            Console.WriteLine($"Erro: {exception.Message}");
+        }
+    }
+
+    private static string PromptForInput(string prompt, string defaultValue)
+    {
+        Console.Write($"{prompt}: ");
+        string? input = Console.ReadLine()?.Trim();
+
+        return string.IsNullOrEmpty(input) ? defaultValue : input;
+    }
+
+    private static void ConnectToReader(ImpinjReader reader, string readerIp)
+    {
+        Console.WriteLine("Conectando ao leitor...");
+        reader.Connect(readerIp);
+    }
+
+    private static void ConfigureReader(ImpinjReader reader)
+    {
+        Settings settings = reader.QueryDefaultSettings();
+
+        settings.Report.Mode = ReportMode.Individual;
+
+        ConfigureAntennas(settings);
+
+        reader.ApplySettings(settings);
+    }
+
+    private static void ConfigureAntennas(Settings settings)
+    {
+        settings.Antennas.DisableAll();
+
+        settings.Antennas.GetAntenna(1).IsEnabled = true;
+        settings.Antennas.GetAntenna(1).TxPowerInDbm = TransmitPower;
+
+        settings.Antennas.GetAntenna(3).IsEnabled = true;
+        settings.Antennas.GetAntenna(3).TxPowerInDbm = TransmitPower;
+    }
+
+    private static void RegisterTagHandler(ImpinjReader reader)
+    {
+        reader.TagsReported += OnTagsReported;
+    }
+
+    private static void OnTagsReported(ImpinjReader sender, TagReport report)
+    {
+        foreach (Tag tag in report)
+        {
+            ProcessTagIfMatchesPrefix(tag);
+        }
+    }
+
+    private static void ProcessTagIfMatchesPrefix(Tag tag)
+    {
+        string epc = tag.Epc.ToString();
+        bool matchesPrefix = epc.StartsWith(ConfiguredPrefix, StringComparison.OrdinalIgnoreCase);
+
+        if (matchesPrefix)
+        {
+            UniqueTags.TryAdd(epc, true);
+        }
+    }
+
+    private static void StartReading(ImpinjReader reader)
+    {
+        reader.Start();
+    }
+
+    private static void StartDisplayThread()
+    {
+        Thread displayThread = new Thread(DisplayTagCountPeriodically);
+        displayThread.Start();
+
+        Console.WriteLine("Pressione ENTER pra parar e ver o resultado final...");
+    }
+
+    private static void DisplayTagCountPeriodically()
+    {
+        while (IsRunning)
+        {
+            int currentCount = UniqueTags.Count;
+            Console.WriteLine($"Tags únicas com prefixo '{ConfiguredPrefix}': {currentCount}");
+
+            Thread.Sleep(DisplayIntervalMs);
+        }
+    }
+
+    private static void WaitForUserInput()
+    {
+        Console.ReadLine();
+    }
+
+    private static void StopReading()
+    {
+        IsRunning = false;
+    }
+
+    private static void StopAndDisconnect(ImpinjReader reader)
+    {
+        reader.Stop();
+        reader.Disconnect();
+    }
+
+    private static void PrintFinalResults()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== RESULTADO FINAL ===");
+
+        int totalCount = UniqueTags.Count;
+        Console.WriteLine($"Total de tags únicas com prefixo '{ConfiguredPrefix}': {totalCount}");
+
+        if (totalCount > 0 && totalCount <= MaxTagsToDisplay)
+        {
+            PrintAllFoundTags();
+        }
+    }
+
+    private static void PrintAllFoundTags()
+    {
+        Console.WriteLine("\nTags encontradas:");
+
+        IOrderedEnumerable<string> sortedEpcs = UniqueTags.Keys.OrderBy(epc => epc);
+
+        foreach (string epc in sortedEpcs)
+        {
+            Console.WriteLine($"  {epc}");
         }
     }
 }
+
+
