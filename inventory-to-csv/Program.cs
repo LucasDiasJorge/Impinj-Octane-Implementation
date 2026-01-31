@@ -1,169 +1,211 @@
-﻿using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
+﻿using Impinj.Helpers.Models;
 using Impinj.OctaneSdk;
 
-namespace ImpinjInventorySystem
+namespace InventoryToCsv;
+
+/// <summary>
+/// Realiza inventário de tags RFID e exporta para arquivo CSV.
+/// </summary>
+internal static class Program
 {
-    public class TagInventory
+    private const string ReaderIp = "192.168.1.100";
+    private const double TransmitPower = 30.0;
+    private const double ReceiveSensitivity = -70.0;
+    private const int MinEpcLength = 6;
+
+    private static readonly string OutputPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+        "rfid_inventory.csv");
+
+    private static readonly Dictionary<string, TagInventoryInfo> Inventory = new();
+    private static readonly object InventoryLock = new();
+
+    public static void Main()
     {
-        // Configurações do leitor
-        private static readonly string ReaderHostname = "192.168.1.100"; // Substitua pelo IP do seu leitor
-        
-        // Instância do leitor
-        private ImpinjReader _reader;
-        
-        // Dicionário para armazenar tags únicas com contagem de leituras
-        private readonly Dictionary<string, TagReport> _tagInventory = new Dictionary<string, TagReport>();
-        
-        // Caminho para exportação
-        private readonly string _exportPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "RFID_Inventory.csv");
+        ImpinjReader reader = new ImpinjReader();
 
-        public void Run()
+        try
         {
-            try
-            {
-                InitializeReader();
-                ConfigureReader();
-                StartInventory();
-                
-                Console.WriteLine("Pressione Enter para parar o inventário e exportar os dados...");
-                Console.ReadLine();
-                
-                StopInventory();
-                ExportToCsv();
-                
-                Console.WriteLine($"Inventário concluído. Dados exportados para: {_exportPath}");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Erro: {ex.Message}");
-            }
+            ConnectToReader(reader);
+            ConfigureReaderForInventory(reader);
+            RegisterTagHandler(reader);
+            StartInventory(reader);
+
+            WaitForUserInput();
+
+            StopAndDisconnect(reader);
+            ExportInventoryToCsv();
+
+            PrintExportSummary();
         }
-
-        private void InitializeReader()
+        catch (OctaneSdkException exception)
         {
-            // Cria uma instância do leitor
-            _reader = new ImpinjReader();
-            
-            // Conecta ao leitor
-            Console.WriteLine($"Conectando ao leitor {ReaderHostname}...");
-            _reader.Connect(ReaderHostname);
-            
-            // Registra handlers de eventos
-            _reader.TagsReported += OnTagsReported;
-            _reader.Stopped += OnStopped;
+            Console.WriteLine($"Erro SDK: {exception.Message}");
         }
-
-        private void ConfigureReader()
+        catch (Exception exception)
         {
-            // Obtém as configurações padrão
-            Settings settings = _reader.QueryDefaultSettings();
-            
-            // Configura o modo de leitura
-            settings.Report.Mode = ReportMode.Individual;
-            settings.Report.IncludeAntennaPortNumber = true;
-            settings.Report.IncludeFirstSeenTime = true;
-            settings.Report.IncludeLastSeenTime = true;
-            settings.Report.IncludeSeenCount = true;
-            
-            // Configura as antenas
-            settings.Antennas.DisableAll();
-            settings.Antennas.GetAntenna(1).IsEnabled = true;
-            settings.Antennas.GetAntenna(1).TxPowerInDbm = 30.0; // Ajuste conforme necessário
-            settings.Antennas.GetAntenna(1).RxSensitivityInDbm = -70;
-            
-            // Configura a busca por tags
-            settings.SearchMode = SearchMode.DualTarget;
-            settings.Session = 2;
-            
-            // Aplica as configurações
-            _reader.ApplySettings(settings);
-        }
-
-        private void StartInventory()
-        {
-            Console.WriteLine("Iniciando inventário...");
-            _reader.Start();
-        }
-
-        private void StopInventory()
-        {
-            Console.WriteLine("Parando inventário...");
-            _reader.Stop();
-        }
-
-        private void OnTagsReported(ImpinjReader sender, TagReport report)
-        {
-            foreach (Tag tag in report)
-            {
-                // Filtra tags com EPC muito curto (possivelmente ruído)
-                if (tag.Epc.Length < 6) continue;
-                
-                // Atualiza o inventário
-                lock (_tagInventory)
-                {
-                    if (_tagInventory.ContainsKey(tag.Epc))
-                    {
-                        // Atualiza a tag existente
-                        var existingTag = _tagInventory[tag.Epc];
-                        existingTag.LastSeenTime = tag.LastSeenTime;
-                        existingTag.SeenCount += tag.SeenCount;
-                    }
-                    else
-                    {
-                        // Adiciona nova tag
-                        _tagInventory[tag.Epc] = tag;
-                        Console.WriteLine($"Nova tag detectada: EPC: {tag.Epc} Antena: {tag.AntennaPortNumber}");
-                    }
-                }
-            }
-        }
-
-        private void OnStopped(ImpinjReader sender, StoppedEventArgs e)
-        {
-            Console.WriteLine("Inventário parado.");
-        }
-
-        private void ExportToCsv()
-        {
-            try
-            {
-                Console.WriteLine($"Exportando {_tagInventory.Count} tags para CSV...");
-                
-                using (var writer = new StreamWriter(_exportPath))
-                {
-                    // Cabeçalho
-                    writer.WriteLine("EPC,Antena,Primeira Leitura,Última Leitura,Total Leituras");
-                    
-                    // Ordena por total de leituras (decrescente)
-                    var sortedTags = _tagInventory.Values.OrderByDescending(t => t.SeenCount);
-                    
-                    foreach (var tag in sortedTags)
-                    {
-                        writer.WriteLine(
-                            $"{tag.Epc}," +
-                            $"{tag.AntennaPortNumber}," +
-                            $"{tag.FirstSeenTime:yyyy-MM-dd HH:mm:ss.fff}," +
-                            $"{tag.LastSeenTime:yyyy-MM-dd HH:mm:ss.fff}," +
-                            $"{tag.SeenCount}");
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Erro ao exportar para CSV: {ex.Message}");
-            }
+            Console.WriteLine($"Erro: {exception.Message}");
         }
     }
 
-    class Program
+    private static void ConnectToReader(ImpinjReader reader)
     {
-        static void Main(string[] args)
+        Console.WriteLine("Conectando ao leitor...");
+        reader.Connect(ReaderIp);
+    }
+
+    private static void ConfigureReaderForInventory(ImpinjReader reader)
+    {
+        Settings settings = reader.QueryDefaultSettings();
+
+        ConfigureReportMode(settings);
+        ConfigureSearchMode(settings);
+        ConfigureAntenna(settings);
+
+        reader.ApplySettings(settings);
+    }
+
+    private static void ConfigureReportMode(Settings settings)
+    {
+        settings.Report.Mode = ReportMode.Individual;
+        settings.Report.IncludeAntennaPortNumber = true;
+        settings.Report.IncludeFirstSeenTime = true;
+        settings.Report.IncludeLastSeenTime = true;
+        settings.Report.IncludeSeenCount = true;
+    }
+
+    private static void ConfigureSearchMode(Settings settings)
+    {
+        settings.SearchMode = SearchMode.DualTarget;
+        settings.Session = 2;
+    }
+
+    private static void ConfigureAntenna(Settings settings)
+    {
+        settings.Antennas.DisableAll();
+        settings.Antennas.GetAntenna(1).IsEnabled = true;
+        settings.Antennas.GetAntenna(1).TxPowerInDbm = TransmitPower;
+        settings.Antennas.GetAntenna(1).RxSensitivityInDbm = ReceiveSensitivity;
+    }
+
+    private static void RegisterTagHandler(ImpinjReader reader)
+    {
+        reader.TagsReported += OnTagsReported;
+    }
+
+    private static void OnTagsReported(ImpinjReader sender, TagReport report)
+    {
+        foreach (Tag tag in report)
         {
-            var inventory = new TagInventory();
-            inventory.Run();
+            ProcessTagForInventory(tag);
         }
+    }
+
+    private static void ProcessTagForInventory(Tag tag)
+    {
+        string epc = tag.Epc.ToString();
+
+        if (IsInvalidEpc(epc))
+        {
+            return;
+        }
+
+        lock (InventoryLock)
+        {
+            UpdateOrAddTag(tag, epc);
+        }
+    }
+
+    private static bool IsInvalidEpc(string epc)
+    {
+        return epc.Length < MinEpcLength;
+    }
+
+    private static void UpdateOrAddTag(Tag tag, string epc)
+    {
+        if (Inventory.TryGetValue(epc, out TagInventoryInfo? existingTag))
+        {
+            UpdateExistingTag(existingTag, tag);
+        }
+        else
+        {
+            AddNewTag(epc, tag);
+        }
+    }
+
+    private static void UpdateExistingTag(TagInventoryInfo existingTag, Tag tag)
+    {
+        existingTag.LastSeen = DateTime.UtcNow;
+        existingTag.SeenCount += tag.TagSeenCount;
+    }
+
+    private static void AddNewTag(string epc, Tag tag)
+    {
+        TagInventoryInfo newTag = new TagInventoryInfo
+        {
+            Epc = epc,
+            Antenna = tag.AntennaPortNumber,
+            FirstSeen = DateTime.UtcNow,
+            LastSeen = DateTime.UtcNow,
+            SeenCount = tag.TagSeenCount
+        };
+
+        Inventory[epc] = newTag;
+        Console.WriteLine($"Nova tag: {epc}");
+    }
+
+    private static void StartInventory(ImpinjReader reader)
+    {
+        reader.Start();
+        Console.WriteLine("Fazendo inventário... Pressione ENTER pra parar e exportar.");
+    }
+
+    private static void WaitForUserInput()
+    {
+        Console.ReadLine();
+    }
+
+    private static void StopAndDisconnect(ImpinjReader reader)
+    {
+        reader.Stop();
+        reader.Disconnect();
+    }
+
+    private static void ExportInventoryToCsv()
+    {
+        using StreamWriter writer = new StreamWriter(OutputPath);
+
+        WriteCsvHeader(writer);
+        WriteCsvData(writer);
+    }
+
+    private static void WriteCsvHeader(StreamWriter writer)
+    {
+        writer.WriteLine("EPC,Antena,Primeira Leitura,Ultima Leitura,Total Leituras");
+    }
+
+    private static void WriteCsvData(StreamWriter writer)
+    {
+        IOrderedEnumerable<TagInventoryInfo> sortedTags = Inventory.Values.OrderByDescending(tag => tag.SeenCount);
+
+        foreach (TagInventoryInfo tag in sortedTags)
+        {
+            string line = FormatTagAsCsvLine(tag);
+            writer.WriteLine(line);
+        }
+    }
+
+    private static string FormatTagAsCsvLine(TagInventoryInfo tag)
+    {
+        string firstSeen = tag.FirstSeen.ToString("yyyy-MM-dd HH:mm:ss");
+        string lastSeen = tag.LastSeen.ToString("yyyy-MM-dd HH:mm:ss");
+
+        return $"{tag.Epc},{tag.Antenna},{firstSeen},{lastSeen},{tag.SeenCount}";
+    }
+
+    private static void PrintExportSummary()
+    {
+        int totalTags = Inventory.Count;
+        Console.WriteLine($"Exportado {totalTags} tags pra: {OutputPath}");
     }
 }
