@@ -1,76 +1,106 @@
-﻿using Impinj.OctaneSdk; // Namespace principal do SDK
-using System;
+﻿using Impinj.OctaneSdk;
 
-class Program
+namespace NearAtHand;
+
+/// <summary>
+/// Leitura com FastID - captura TID junto com EPC.
+/// O TID é o identificador único de fábrica, imutável.
+/// </summary>
+internal static class Program
 {
-    static void Main(string[] args)
-    {
-        // IP ou hostname do leitor R700
-        string readerHostname = "10.0.1.173"; // Substitua pelo IP ou nome do seu leitor
+    private const string ReaderIp = "10.0.1.173";
+    private const double TransmitPower = 20.0;
+    private const ushort ActiveAntenna = 3;
 
-        // Cria uma instância do leitor
+    public static void Main()
+    {
         ImpinjReader reader = new ImpinjReader();
 
         try
         {
-            // Conecta ao leitor
-            Console.WriteLine("Conectando ao leitor...");
-            reader.Connect(readerHostname);
+            ConnectToReader(reader);
+            ConfigureReaderWithFastId(reader);
+            RegisterTagHandler(reader);
+            StartReading(reader);
 
-            // Configura o leitor
-            Console.WriteLine("Configurando o leitor...");
-            Settings settings = reader.QueryDefaultSettings();
+            WaitForUserInput();
 
-            // Configuração básica:
-            settings.Report.Mode = ReportMode.Individual; // Relata cada etiqueta individualmente
-            settings.Report.IncludeAntennaPortNumber = true; // Inclui o número da antena no relatório
-            settings.Report.IncludeFirstSeenTime = true; // Inclui o timestamp no relatório
-
-            settings.Report.IncludeFastId = true;
-            
-            settings.Antennas.DisableAll();
-            settings.Session = 1; // Define a sessão do protocolo EPC Gen2
-            settings.Antennas.GetAntenna(3).IsEnabled = true; // Ativa a antena 3
-            settings.Antennas.GetAntenna(3).TxPowerInDbm = 20.0; // Define a potência de transmissão (em dBm)
-
-            // Define o evento de callback para quando etiquetas forem lidas
-            reader.TagsReported += OnTagsReported;
-
-            // Aplica as configurações no leitor
-            reader.ApplySettings(settings);
-
-            // Inicia o processo de leitura
-            Console.WriteLine("Iniciando leitura...");
-            reader.Start();
-
-            Console.WriteLine("Pressione ENTER para parar a leitura...");
-            Console.ReadLine();
-
-            // Para a leitura e desconecta do leitor
-            Console.WriteLine("Parando a leitura e desconectando...");
-            reader.Stop();
-            reader.Disconnect();
+            StopAndDisconnect(reader);
         }
-        catch (OctaneSdkException ex)
+        catch (OctaneSdkException exception)
         {
-            Console.WriteLine($"Erro no SDK: {ex.Message}");
+            Console.WriteLine($"Erro SDK: {exception.Message}");
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            Console.WriteLine($"Erro geral: {ex.Message}");
+            Console.WriteLine($"Erro: {exception.Message}");
         }
     }
 
-    // Callback para processar etiquetas lidas
-    private static void OnTagsReported(object sender, TagReport report)
+    private static void ConnectToReader(ImpinjReader reader)
+    {
+        Console.WriteLine("Conectando ao leitor...");
+        reader.Connect(ReaderIp);
+    }
+
+    private static void ConfigureReaderWithFastId(ImpinjReader reader)
+    {
+        Settings settings = reader.QueryDefaultSettings();
+
+        settings.Report.Mode = ReportMode.Individual;
+        settings.Report.IncludeAntennaPortNumber = true;
+        settings.Report.IncludeFirstSeenTime = true;
+        settings.Report.IncludeFastId = true;
+        settings.Session = 1;
+
+        settings.Antennas.DisableAll();
+        settings.Antennas.GetAntenna(ActiveAntenna).IsEnabled = true;
+        settings.Antennas.GetAntenna(ActiveAntenna).TxPowerInDbm = TransmitPower;
+
+        reader.ApplySettings(settings);
+    }
+
+    private static void RegisterTagHandler(ImpinjReader reader)
+    {
+        reader.TagsReported += OnTagsReported;
+    }
+
+    private static void OnTagsReported(ImpinjReader sender, TagReport report)
     {
         foreach (Tag tag in report)
         {
-            Console.WriteLine($"EPC: {tag.Epc}");
-            Console.WriteLine($"TID: {tag.Tid.ToHexWordString()}");
-            Console.WriteLine($"Antena: {tag.AntennaPortNumber}");
-            Console.WriteLine($"Primeira leitura: {tag.FirstSeenTime}");
-            Console.WriteLine("----");
+            PrintTagWithTid(tag);
         }
     }
+
+    private static void PrintTagWithTid(Tag tag)
+    {
+        string epc = tag.Epc.ToString();
+        string tid = tag.Tid.ToHexWordString();
+        ushort antenna = tag.AntennaPortNumber;
+
+        Console.WriteLine($"EPC: {epc}");
+        Console.WriteLine($"TID: {tid}");
+        Console.WriteLine($"Antena: {antenna}");
+        Console.WriteLine("---");
+    }
+
+    private static void StartReading(ImpinjReader reader)
+    {
+        reader.Start();
+        Console.WriteLine("Lendo tags com TID... Pressione ENTER pra parar.");
+    }
+
+    private static void WaitForUserInput()
+    {
+        Console.ReadLine();
+    }
+
+    private static void StopAndDisconnect(ImpinjReader reader)
+    {
+        reader.Stop();
+        reader.Disconnect();
+    }
 }
+
+
