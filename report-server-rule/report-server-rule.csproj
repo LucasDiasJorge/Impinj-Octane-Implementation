@@ -11,5 +11,9 @@
   <ItemGroup>
     <PackageReference Include="OctaneSDK" Version="5.0.0" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\src\Impinj.Helpers\Impinj.Helpers.csproj" />
+  </ItemGroup>
   
 </Project>
