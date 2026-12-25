@@ -5,6 +5,8 @@ using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
 using Rfid.Platform.Host.Pipeline;
 using Rfid.Platform.Host.Readers;
+using Rfid.Platform.Host.Reports;
+using Rfid.Platform.Host.Settings;
 using Rfid.Platform.Host.Storage;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -19,22 +21,33 @@ builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
 
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<SqliteDatabase>();
 builder.Services.AddSingleton<PlatformStore>();
+builder.Services.AddSingleton<SettingsStore>();
+builder.Services.AddSingleton(services =>
+{
+    PlatformOptions file = services.GetRequiredService<IOptions<PlatformOptions>>().Value;
+    PlatformOptions current = SettingsComposer.ComposeSafely(
+        file, services.GetRequiredService<SettingsStore>().Load().Values, services.GetRequiredService<ILogger<LiveOptions>>());
+    return new LiveOptions(file, current);
+});
 builder.Services.AddSingleton(services => new PlatformEngine(
-    services.GetRequiredService<IOptions<PlatformOptions>>().Value,
+    services.GetRequiredService<LiveOptions>().Current,
     services.GetRequiredService<TimeProvider>().GetUtcNow()));
 builder.Services.AddSingleton<ReadQueue>();
 builder.Services.AddSingleton<EventLog>();
 builder.Services.AddSingleton<RuleService>();
 builder.Services.AddSingleton<AnalyticsService>();
+builder.Services.AddSingleton<UsageRecorder>();
+builder.Services.AddSingleton<ReportStore>();
+builder.Services.AddSingleton<ReportService>();
+builder.Services.AddSingleton<ReaderSupervisor>();
+builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<DeliverySignal>();
 builder.Services.AddSingleton<DeliveryMonitor>();
+builder.Services.AddSingleton<DeliveryClient>();
 builder.Services
-    .AddHttpClient(DeliveryWorker.HttpClientName, (services, client) =>
-    {
-        DeliveryOptions delivery = services.GetRequiredService<IOptions<PlatformOptions>>().Value.Delivery;
-        client.Timeout = TimeSpan.FromSeconds(delivery.TimeoutSeconds);
-    })
+    .AddHttpClient(DeliveryClient.HttpClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
     {
         // Seguir um redirecionamento transformaria o POST em GET, e um 200 da página
@@ -47,7 +60,7 @@ builder.Services
 // e no encerramento (ordem inversa) os leitores param antes da gravação final.
 builder.Services.AddHostedService<DeliveryWorker>();
 builder.Services.AddHostedService<PlatformPipeline>();
-builder.Services.AddHostedService<ReaderSupervisor>();
+builder.Services.AddHostedService(services => services.GetRequiredService<ReaderSupervisor>());
 
 WebApplication app = builder.Build();
 

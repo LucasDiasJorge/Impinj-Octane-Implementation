@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Options;
 using Rfid.Platform.Core;
 using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Model;
@@ -29,7 +28,8 @@ public sealed class PlatformPipeline : BackgroundService
     private readonly ReadQueue _queue;
     private readonly EventLog _events;
     private readonly DeliveryMonitor _delivery;
-    private readonly PlatformOptions _options;
+    private readonly UsageRecorder _usage;
+    private readonly LiveOptions _options;
     private readonly TimeProvider _time;
     private readonly ILogger<PlatformPipeline> _logger;
 
@@ -45,7 +45,8 @@ public sealed class PlatformPipeline : BackgroundService
         ReadQueue queue,
         EventLog events,
         DeliveryMonitor delivery,
-        IOptions<PlatformOptions> options,
+        UsageRecorder usage,
+        LiveOptions options,
         TimeProvider time,
         ILogger<PlatformPipeline> logger)
     {
@@ -54,7 +55,8 @@ public sealed class PlatformPipeline : BackgroundService
         _queue = queue;
         _events = events;
         _delivery = delivery;
-        _options = options.Value;
+        _usage = usage;
+        _options = options;
         _time = time;
         _logger = logger;
     }
@@ -66,6 +68,7 @@ public sealed class PlatformPipeline : BackgroundService
         IReadOnlyList<Core.Presence.RestoredPresence> presences = _store.GetOpenPresences();
 
         _engine.Restore(presences, _store.GetInsights(), now);
+        CloseReaderSessions(now);
         _events.Publish(_engine.LoadRules(_store.GetRules(), now));
         _logger.LogInformation("Estado recuperado: {Count} tags presentes antes do reinício.", presences.Count);
 
@@ -102,7 +105,25 @@ public sealed class PlatformPipeline : BackgroundService
 
         Drain();
         _events.Flush();
+        _usage.Flush();
         _store.SaveLastAlive(_time.GetUtcNow());
+    }
+
+    /// <summary>
+    /// Sem isto, o tempo com a plataforma desligada contaria como leitor disponível nos relatórios.
+    /// </summary>
+    private void CloseReaderSessions(DateTimeOffset now)
+    {
+        (IReadOnlyList<string> readers, DateTimeOffset until) = _store.GetReadersLeftOnline();
+
+        _events.Publish(readers.Select(reader => new PlatformEvent
+        {
+            Type = EventTypes.ReaderOffline,
+            OccurredAt = until,
+            RecordedAt = now,
+            ReaderId = reader,
+            Reason = "a plataforma foi desligada"
+        }));
     }
 
     private void RunOnce(DateTimeOffset now)
@@ -114,7 +135,7 @@ public sealed class PlatformPipeline : BackgroundService
             _events.Publish(_engine.Tick(now));
         }
 
-        if (IsDue(ref _nextInsights, TimeSpan.FromSeconds(_options.Insights.EvaluateEverySeconds), now))
+        if (IsDue(ref _nextInsights, TimeSpan.FromSeconds(_options.Current.Insights.EvaluateEverySeconds), now))
         {
             EvaluateInsights(now);
         }
@@ -123,6 +144,7 @@ public sealed class PlatformPipeline : BackgroundService
 
         if (IsDue(ref _nextAlive, AliveInterval, now))
         {
+            _usage.Flush();
             _store.SaveLastAlive(now);
         }
 
@@ -174,8 +196,8 @@ public sealed class PlatformPipeline : BackgroundService
 
     private void Maintain(DateTimeOffset now)
     {
-        int pruned = _store.Prune(now.AddDays(-_options.Storage.RetentionDays));
-        int dropped = _store.TrimOutbox(_options.Delivery.MaxPending);
+        int pruned = _store.Prune(now.AddDays(-_options.Current.Storage.RetentionDays));
+        int dropped = _store.TrimOutbox(_options.Current.Delivery.MaxPending);
         _delivery.RecordDropped(dropped);
 
         if (pruned > 0)

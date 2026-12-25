@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
@@ -115,6 +114,35 @@ public sealed class DeliveryTests
         Assert.False(legacy.ShouldDeliver(departed));
     }
 
+    [Fact]
+    public async Task NewConfigurationEndsTheBackoffAndDropsUnwantedTypes()
+    {
+        FakeExternalApi externalApi = new(_ => HttpStatusCode.OK);
+        externalApi.RespondByUri(uri => uri.Host == "errado" ? HttpStatusCode.NotFound : HttpStatusCode.OK);
+        using TemporaryStore temporary = Queue(["AA01"], options => options.Delivery.Url = "http://errado/");
+        temporary.Store.Append([SampleEvents.Tag(EventTypes.TagDeparted, "AA02")], _ => true);
+        DeliverySignal signal = new();
+        using DeliveryWorker worker = CreateWorker(temporary, externalApi, signal);
+
+        // Três falhas levam a espera a segundos; a troca de endereço não pode ficar presa nela.
+        await worker.StartAsync(CancellationToken.None);
+        await Eventually.AssertAsync(() => externalApi.Calls.Count >= 3, "falhas no endereço errado");
+        temporary.Live.Replace(new PlatformOptions
+        {
+            Delivery = new DeliveryOptions { Url = "http://certo/", EventTypes = [EventTypes.TagEntered] }
+        });
+        System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+        signal.Restart();
+        await Eventually.AssertAsync(() => temporary.Store.GetOutboxStatus().Pending == 0, "fila vazia");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1.5), $"Levou {elapsed.Elapsed}.");
+        (HttpRequestMessage last, string body) = externalApi.Calls[^1];
+        Assert.Equal("certo", last.RequestUri!.Host);
+        Assert.Contains("AA01", body);
+        Assert.DoesNotContain("AA02", body);
+    }
+
     private static TemporaryStore Queue(string[] epcs, Action<PlatformOptions>? configure = null)
     {
         TemporaryStore temporary = new(options =>
@@ -128,14 +156,19 @@ public sealed class DeliveryTests
 
     private static async Task RunUntilAsync(TemporaryStore temporary, FakeExternalApi externalApi, Func<bool> condition)
     {
-        IOptions<PlatformOptions> options = Options.Create(temporary.Options);
-        using DeliveryWorker worker = new(
-            temporary.Store, new DeliveryMonitor(temporary.Store, options), new DeliverySignal(), externalApi, options,
-            TimeProvider.System, NullLogger<DeliveryWorker>.Instance);
+        using DeliveryWorker worker = CreateWorker(temporary, externalApi, new DeliverySignal());
 
         await worker.StartAsync(CancellationToken.None);
         await Eventually.AssertAsync(condition, "entrega concluída");
         await worker.StopAsync(CancellationToken.None);
+    }
+
+    private static DeliveryWorker CreateWorker(TemporaryStore temporary, FakeExternalApi externalApi, DeliverySignal signal)
+    {
+        return new DeliveryWorker(
+            temporary.Store, new DeliveryMonitor(temporary.Store, temporary.Live), signal,
+            new DeliveryClient(externalApi, TimeProvider.System), temporary.Live, TimeProvider.System,
+            NullLogger<DeliveryWorker>.Instance);
     }
 
     private static List<string> DeliveredEpcs(FakeExternalApi externalApi, Func<string, bool>? accepted = null)

@@ -22,15 +22,24 @@ internal sealed class TemporaryStore : IDisposable
     {
         Options = new PlatformOptions { Storage = { Path = Path.Combine(_directory, "teste.db") } };
         configure?.Invoke(Options);
-        Store = Reopen();
+        Database = Open();
+        Store = new PlatformStore(Database);
+        Live = new LiveOptions(Options);
     }
 
     public PlatformOptions Options { get; }
+    public LiveOptions Live { get; }
+    public SqliteDatabase Database { get; }
     public PlatformStore Store { get; }
 
     public PlatformStore Reopen()
     {
-        return new PlatformStore(Microsoft.Extensions.Options.Options.Create(Options), new TestEnvironment(_directory));
+        return new PlatformStore(Open());
+    }
+
+    private SqliteDatabase Open()
+    {
+        return new SqliteDatabase(Microsoft.Extensions.Options.Options.Create(Options), new TestEnvironment(_directory));
     }
 
     public void Dispose()
@@ -75,6 +84,7 @@ internal sealed class FakeExternalApi : HttpMessageHandler, IHttpClientFactory
 {
     private readonly Func<string, HttpStatusCode> _respond;
     private readonly List<(HttpRequestMessage Request, string Body)> _calls = [];
+    private Func<Uri, HttpStatusCode>? _respondByUri;
 
     public FakeExternalApi(Func<string, HttpStatusCode> respond)
     {
@@ -92,6 +102,11 @@ internal sealed class FakeExternalApi : HttpMessageHandler, IHttpClientFactory
         }
     }
 
+    public void RespondByUri(Func<Uri, HttpStatusCode> respond)
+    {
+        _respondByUri = respond;
+    }
+
     public HttpClient CreateClient(string name)
     {
         return new HttpClient(this, disposeHandler: false);
@@ -106,7 +121,7 @@ internal sealed class FakeExternalApi : HttpMessageHandler, IHttpClientFactory
             _calls.Add((request, body));
         }
 
-        return new HttpResponseMessage(_respond(body)) { Content = new StringContent("resposta") };
+        return new HttpResponseMessage(_respondByUri?.Invoke(request.RequestUri!) ?? _respond(body)) { Content = new StringContent("resposta") };
     }
 }
 
@@ -115,7 +130,22 @@ public sealed class PlatformFactory : WebApplicationFactory<Program>
 {
     public const string ApiKey = "chave-de-teste";
 
-    private readonly string _directory = Directory.CreateTempSubdirectory("rfid-platform-").FullName;
+    private readonly string _directory;
+    private readonly bool _ownsDirectory;
+    private readonly IReadOnlyDictionary<string, string?> _configuration;
+
+    public PlatformFactory()
+        : this(directory: null, configuration: null)
+    {
+    }
+
+    /// <summary>Informar a pasta permite simular um reinício com o mesmo banco.</summary>
+    internal PlatformFactory(string? directory, IReadOnlyDictionary<string, string?>? configuration)
+    {
+        _ownsDirectory = directory is null;
+        _directory = directory ?? Directory.CreateTempSubdirectory("rfid-platform-").FullName;
+        _configuration = configuration ?? new Dictionary<string, string?>();
+    }
 
     public HttpClient CreateAuthorizedClient()
     {
@@ -133,14 +163,14 @@ public sealed class PlatformFactory : WebApplicationFactory<Program>
             ["Platform:Storage:Path"] = Path.Combine(_directory, "api.db"),
             ["Platform:Readers:simulado:Type"] = "Simulator",
             ["Platform:Readers:simulado:Simulator:StaticTags"] = "5"
-        }));
+        }).AddInMemoryCollection(_configuration));
     }
 
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
 
-        if (disposing && Directory.Exists(_directory))
+        if (disposing && _ownsDirectory && Directory.Exists(_directory))
         {
             SqliteConnection.ClearAllPools();
             Directory.Delete(_directory, recursive: true);

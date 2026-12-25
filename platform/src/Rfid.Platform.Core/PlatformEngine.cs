@@ -29,14 +29,13 @@ public sealed class PlatformEngine
     private static readonly TimeSpan FlapMemory = TimeSpan.FromHours(1);
 
     private readonly Lock _gate = new();
-    private readonly EngineOptions _options;
     private readonly TimeSpan _bucketWidth;
     private readonly DateTimeOffset _startedAt;
-    private readonly ZoneMap _zones;
     private readonly IgnoreFilter _filter;
     private readonly PresenceTracker _presence;
     private readonly InsightBook _insights;
     private readonly BucketRing _traffic;
+    private readonly ReadMeter _meter = new();
     private readonly RecentReads _recentReads = new(RecentReadCapacity);
     private readonly TagLedger _ledger = new(LedgerCapacity, LedgerMemory);
     private readonly Dictionary<string, TagIdentity> _identities = new(StringComparer.Ordinal);
@@ -57,6 +56,11 @@ public sealed class PlatformEngine
         new UnprogrammedTagDetector()
     ];
 
+    /// <summary>Leitores retirados da configuração, para descartar leituras que ainda estavam a caminho.</summary>
+    private readonly HashSet<string> _removedReaders = new(StringComparer.OrdinalIgnoreCase);
+
+    private EngineOptions _options;
+    private ZoneMap _zones;
     private long _reads;
     private long _ignoredReads;
     private long _tagEvents;
@@ -68,7 +72,7 @@ public sealed class PlatformEngine
         _startedAt = startedAt;
         _bucketWidth = TimeSpan.FromSeconds(options.Insights.BucketSeconds);
         _zones = new ZoneMap(options.Zones, options.Flows);
-        _filter = new IgnoreFilter(options.Filter);
+        _filter = new IgnoreFilter(options.Filter, (ruleId, read) => _meter.RecordRuleHit(ruleId, read.ReceivedAt));
         _presence = new PresenceTracker(options.Presence, _zones);
         _insights = new InsightBook(options.Insights);
         _traffic = new BucketRing(_bucketWidth, BucketCount);
@@ -84,15 +88,66 @@ public sealed class PlatformEngine
         }
     }
 
-    public void RegisterReader(string readerId, string source, DateTimeOffset now)
+    /// <summary>
+    /// Aplica configuração nova com o motor em funcionamento: presenças, regras e o que foi
+    /// aprendido continuam. A largura das séries (Insights:BucketSeconds) só vale na partida.
+    /// </summary>
+    public IReadOnlyList<PlatformEvent> Reconfigure(EngineOptions options, DateTimeOffset now)
     {
         lock (_gate)
         {
+            bool stricter = options.Filter.DefaultAction == RuleAction.Ignore && _filter.DefaultAction != RuleAction.Ignore;
+
+            _options = options;
+            _zones = new ZoneMap(options.Zones, options.Flows);
+            _filter.DefaultAction = options.Filter.DefaultAction;
+            _insights.Reconfigure(options.Insights);
+
+            List<PlatformEvent> events = Publish(_presence.Reconfigure(options.Presence, _zones), now);
+
+            if (stricter)
+            {
+                events.AddRange(PurgeIgnored(now));
+            }
+
+            return events;
+        }
+    }
+
+    /// <summary>
+    /// Inclui um leitor ou o reinicia com outra configuração. Informando as antenas ligadas,
+    /// as estatísticas das desligadas são esquecidas, para não parecerem antenas mudas.
+    /// </summary>
+    public void RegisterReader(
+        string readerId, string source, DateTimeOffset now, IReadOnlyCollection<int>? antennas = null)
+    {
+        lock (_gate)
+        {
+            if (antennas is not null)
+            {
+                ForgetAntennas(readerId, antenna => !antennas.Contains(antenna));
+            }
+
+            _removedReaders.Remove(readerId);
             _readers[readerId] = new ReaderEntry
             {
+                Antennas = antennas,
                 Status = new ReaderStatus { Id = readerId, Source = source, Since = now }
             };
             _presence.SetReaderOnline(readerId, online: false, now);
+        }
+    }
+
+    /// <summary>Tira um leitor da configuração, fechando as presenças que dependiam dele.</summary>
+    public IReadOnlyList<PlatformEvent> RemoveReader(string readerId, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            List<PlatformEvent> events = Publish(_presence.RemoveReader(readerId), now);
+            ForgetAntennas(readerId, _ => true);
+            _readers.Remove(readerId);
+            _removedReaders.Add(readerId);
+            return events;
         }
     }
 
@@ -141,6 +196,11 @@ public sealed class PlatformEngine
 
         lock (_gate)
         {
+            if (IsStray(read))
+            {
+                return [];
+            }
+
             TagIdentity identity = Identify(read.Epc);
             FilterDecision decision = _filter.Evaluate(read, identity);
 
@@ -159,6 +219,7 @@ public sealed class PlatformEngine
             {
                 // Toda antena que viu a tag leva o crédito, não só a que a confirmou.
                 MonitorFor(read.ReaderId, read.Antenna).RecordOutcome(ghost: false, read.RssiDbm);
+                _meter.RecordOutcome(read.ReceivedAt, read.ReaderId, read.Antenna, ghost: false);
             }
 
             return events;
@@ -210,22 +271,16 @@ public sealed class PlatformEngine
         lock (_gate)
         {
             _filter.Load(rules);
+            return PurgeIgnored(now);
+        }
+    }
 
-            bool IsIgnored(TagRead read)
-            {
-                return _filter.Peek(read with { ReceivedAt = now }, Identify(read.Epc)).Ignored;
-            }
-
-            List<PlatformEvent> events = Publish(_presence.Purge(IsIgnored), now);
-            _ledger.Purge(IsIgnored);
-
-            foreach (AntennaMonitor antenna in _antennas.Values)
-            {
-                // As estatísticas de fantasma foram medidas com o filtro antigo.
-                antenna.ClearOutcomes();
-            }
-
-            return events;
+    /// <summary>Entrega os contadores por hora acumulados desde a última chamada.</summary>
+    public MeterReading DrainMeter()
+    {
+        lock (_gate)
+        {
+            return _meter.Drain();
         }
     }
 
@@ -377,6 +432,15 @@ public sealed class PlatformEngine
         }
     }
 
+    /// <summary>Leitura que ainda estava na fila quando o leitor ou a antena saiu da configuração.</summary>
+    private bool IsStray(TagRead read)
+    {
+        return _removedReaders.Contains(read.ReaderId)
+            || (read.Antenna > 0
+                && _readers.TryGetValue(read.ReaderId, out ReaderEntry? reader)
+                && reader.Antennas?.Contains(read.Antenna) == false);
+    }
+
     private void RecordTraffic(TagRead read, bool ignored)
     {
         _reads++;
@@ -384,10 +448,40 @@ public sealed class PlatformEngine
         _recentReads.Add(read);
         _traffic.Add(read.ReceivedAt, ignored, read.RssiDbm);
         MonitorFor(read.ReaderId, read.Antenna).Record(read, ignored);
+        _meter.RecordRead(read, ignored);
 
         if (_readers.TryGetValue(read.ReaderId, out ReaderEntry? reader))
         {
             reader.Record(read);
+        }
+    }
+
+    private List<PlatformEvent> PurgeIgnored(DateTimeOffset now)
+    {
+        bool IsIgnored(TagRead read)
+        {
+            return _filter.Peek(read with { ReceivedAt = now }, Identify(read.Epc)).Ignored;
+        }
+
+        List<PlatformEvent> events = Publish(_presence.Purge(IsIgnored), now);
+        _ledger.Purge(IsIgnored);
+
+        foreach (AntennaMonitor antenna in _antennas.Values)
+        {
+            // As estatísticas de fantasma foram medidas com o filtro antigo.
+            antenna.ClearOutcomes();
+        }
+
+        return events;
+    }
+
+    private void ForgetAntennas(string readerId, Func<int, bool> shouldForget)
+    {
+        foreach ((string Reader, int Antenna) key in _antennas.Keys
+            .Where(key => string.Equals(key.Reader, readerId, StringComparison.OrdinalIgnoreCase) && shouldForget(key.Antenna))
+            .ToList())
+        {
+            _antennas.Remove(key);
         }
     }
 
@@ -403,6 +497,7 @@ public sealed class PlatformEngine
             {
                 _ghostTags++;
                 MonitorFor(tag.ReaderId, tag.Antenna).RecordOutcome(ghost: true, tag.RssiDbm);
+                _meter.RecordOutcome(tag.LastSeen, tag.ReaderId, tag.Antenna, ghost: true);
                 continue;
             }
 
@@ -438,7 +533,7 @@ public sealed class PlatformEngine
             Antenna = tag.Antenna,
             Zone = tag.Zone,
             PreviousZone = transition.PreviousZone,
-            Flow = _zones.FindFlow(transition.PreviousZone, tag.Zone),
+            Flow = transition.Reason is null ? _zones.FindFlow(transition.PreviousZone, tag.Zone) : null,
             RssiDbm = tag.RssiDbm,
             ReadCount = tag.ReadCount,
             DwellSeconds = transition.DwellSeconds is { } dwell ? Math.Round(dwell, 1) : null,
@@ -521,6 +616,9 @@ public sealed class PlatformEngine
         private int _skewSamples;
 
         public required ReaderStatus Status { get; set; }
+
+        /// <summary>Antenas ligadas; nulo quando não informadas.</summary>
+        public IReadOnlyCollection<int>? Antennas { get; init; }
 
         public void Record(TagRead read)
         {

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using Microsoft.Extensions.Options;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
@@ -17,18 +16,17 @@ public sealed class EventLog
 
     private readonly PlatformStore _store;
     private readonly DeliverySignal _signal;
-    private readonly DeliveryOptions _delivery;
+    private readonly LiveOptions _options;
     private readonly ILogger<EventLog> _logger;
     private readonly ConcurrentQueue<PlatformEvent> _pending = new();
     private readonly Lock _flushGate = new();
     private List<PlatformEvent> _unsaved = [];
 
-    public EventLog(
-        PlatformStore store, DeliverySignal signal, IOptions<PlatformOptions> options, ILogger<EventLog> logger)
+    public EventLog(PlatformStore store, DeliverySignal signal, LiveOptions options, ILogger<EventLog> logger)
     {
         _store = store;
         _signal = signal;
-        _delivery = options.Value.Delivery;
+        _options = options;
         _logger = logger;
     }
 
@@ -57,7 +55,7 @@ public sealed class EventLog
 
             try
             {
-                _store.Append(_unsaved, _delivery.ShouldDeliver);
+                _store.Append(_unsaved, _options.Current.Delivery.ShouldDeliver);
                 _unsaved = [];
                 _signal.Notify();
             }

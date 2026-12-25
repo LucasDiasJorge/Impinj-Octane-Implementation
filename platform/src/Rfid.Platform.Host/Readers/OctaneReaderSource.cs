@@ -3,6 +3,7 @@ using Impinj.Helpers;
 using Impinj.OctaneSdk;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Host.Configuration;
+using ReaderSettings = Impinj.OctaneSdk.Settings;
 
 namespace Rfid.Platform.Host.Readers;
 
@@ -80,7 +81,7 @@ internal sealed class OctaneReaderSource : IReaderSource
         }
     }
 
-    private void Configure(Settings settings)
+    private void Configure(ReaderSettings settings)
     {
         settings.Report.Mode = ReportMode.Individual;
 

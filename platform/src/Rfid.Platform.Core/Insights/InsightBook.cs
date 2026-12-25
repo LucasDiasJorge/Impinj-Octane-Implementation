@@ -9,7 +9,7 @@ public sealed class InsightBook
 {
     private const int MaxClosedInsights = 500;
 
-    private readonly InsightOptions _options;
+    private InsightOptions _options;
     private readonly Dictionary<string, Insight> _byKey = new(StringComparer.Ordinal);
 
     public InsightBook(InsightOptions options)
@@ -18,6 +18,11 @@ public sealed class InsightBook
     }
 
     public IReadOnlyCollection<Insight> All => _byKey.Values;
+
+    public void Reconfigure(InsightOptions options)
+    {
+        _options = options;
+    }
 
     public void Restore(IEnumerable<Insight> insights, DateTimeOffset now)
     {

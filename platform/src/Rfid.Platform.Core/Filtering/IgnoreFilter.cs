@@ -21,14 +21,18 @@ public sealed record RuleHits(long Reads, DateTimeOffset? LastHitAt, string? Las
 /// </summary>
 public sealed class IgnoreFilter
 {
-    private readonly RuleAction _defaultAction;
+    private readonly Action<string, TagRead>? _onHit;
     private readonly Dictionary<string, MutableHits> _hits = new(StringComparer.Ordinal);
     private CompiledRule[] _rules = [];
 
-    public IgnoreFilter(FilterOptions options)
+    public IgnoreFilter(FilterOptions options, Action<string, TagRead>? onHit = null)
     {
-        _defaultAction = options.DefaultAction;
+        DefaultAction = options.DefaultAction;
+        _onHit = onHit;
     }
+
+    /// <summary>O que acontece com tags que não casam com nenhuma regra.</summary>
+    public RuleAction DefaultAction { get; set; }
 
     public IReadOnlyList<IgnoreRule> Rules => _rules.Select(compiled => compiled.Rule).ToList();
 
@@ -95,7 +99,7 @@ public sealed class IgnoreFilter
             }
         }
 
-        return decision ?? new FilterDecision(_defaultAction == RuleAction.Ignore, null);
+        return decision ?? new FilterDecision(DefaultAction == RuleAction.Ignore, null);
     }
 
     private void CountHit(string ruleId, TagRead read)
@@ -109,6 +113,7 @@ public sealed class IgnoreFilter
         hits.Reads++;
         hits.LastHitAt = read.ReceivedAt;
         hits.LastEpc = read.Epc;
+        _onHit?.Invoke(ruleId, read);
     }
 
     private sealed class MutableHits

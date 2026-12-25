@@ -1,6 +1,3 @@
-using System.Net;
-using System.Text;
-using Microsoft.Extensions.Options;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Storage;
@@ -13,17 +10,13 @@ namespace Rfid.Platform.Host.Delivery;
 /// </summary>
 public sealed class DeliveryWorker : BackgroundService
 {
-    public const string HttpClientName = "delivery";
-
-    private const int MaxErrorLength = 300;
-
     private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(1);
 
     private readonly PlatformStore _store;
     private readonly DeliveryMonitor _monitor;
     private readonly DeliverySignal _signal;
-    private readonly IHttpClientFactory _httpClients;
-    private readonly PlatformOptions _options;
+    private readonly DeliveryClient _client;
+    private readonly LiveOptions _options;
     private readonly TimeProvider _time;
     private readonly ILogger<DeliveryWorker> _logger;
 
@@ -31,35 +24,38 @@ public sealed class DeliveryWorker : BackgroundService
         PlatformStore store,
         DeliveryMonitor monitor,
         DeliverySignal signal,
-        IHttpClientFactory httpClients,
-        IOptions<PlatformOptions> options,
+        DeliveryClient client,
+        LiveOptions options,
         TimeProvider time,
         ILogger<DeliveryWorker> logger)
     {
         _store = store;
         _monitor = monitor;
         _signal = signal;
-        _httpClients = httpClients;
-        _options = options.Value;
+        _client = client;
+        _options = options;
         _time = time;
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!_options.Delivery.IsEnabled)
+        if (!_options.Current.Delivery.IsEnabled)
         {
             _logger.LogInformation("Entrega desligada: Platform:Delivery:Url está vazio. Os eventos seguem disponíveis em /api/v1/events.");
-            return;
         }
 
         int failures = 0;
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            // Lido antes das opções: uma troca de configuração daqui em diante encerra a espera.
+            Task restart = _signal.NextRestart;
+            PlatformOptions options = _options.Current;
+
             try
             {
-                IReadOnlyList<PlatformEvent> batch = _store.PeekOutbox(_options.Delivery.BatchSize);
+                IReadOnlyList<PlatformEvent> batch = options.Delivery.IsEnabled ? TakeBatch(options.Delivery) : [];
 
                 if (batch.Count == 0)
                 {
@@ -67,19 +63,23 @@ public sealed class DeliveryWorker : BackgroundService
                     continue;
                 }
 
-                Attempt attempt = await DeliverAsync(batch, stoppingToken);
+                DeliveryAttempt attempt = await DeliverAsync(options, batch, stoppingToken);
 
-                if (attempt.Outcome != Outcome.Retry)
+                if (attempt.Outcome != DeliveryOutcome.Retry)
                 {
                     failures = 0;
                     continue;
                 }
 
-                TimeSpan delay = attempt.RetryAfter ?? Backoff(failures);
+                TimeSpan delay = attempt.RetryAfter ?? Backoff(failures, options.Delivery);
                 failures++;
-                _monitor.RecordFailure(attempt.Error!, _time.GetUtcNow() + delay);
+                _monitor.RecordFailure(attempt.Error!, _time.GetUtcNow(), delay);
                 _logger.LogWarning("Entrega falhou: {Error}. Nova tentativa em {Delay:F0} s.", attempt.Error, delay.TotalSeconds);
-                await Task.Delay(delay, _time, stoppingToken);
+
+                if (await WaitOrRestartAsync(delay, restart, stoppingToken))
+                {
+                    failures = 0;
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -94,20 +94,54 @@ public sealed class DeliveryWorker : BackgroundService
     }
 
     /// <summary>
+    /// Próximo lote. O que já estava na fila e deixou de interessar com a configuração atual
+    /// sai sem ser enviado.
+    /// </summary>
+    private IReadOnlyList<PlatformEvent> TakeBatch(DeliveryOptions delivery)
+    {
+        while (true)
+        {
+            IReadOnlyList<PlatformEvent> queued = _store.PeekOutbox(delivery.BatchSize);
+            List<PlatformEvent> unwanted = queued.Where(platformEvent => !delivery.ShouldDeliver(platformEvent)).ToList();
+
+            if (unwanted.Count == 0)
+            {
+                return queued;
+            }
+
+            _store.RemoveFromOutbox(unwanted.Select(platformEvent => platformEvent.Sequence));
+            _logger.LogInformation("{Count} eventos saíram da fila: o tipo deles não é mais enviado.", unwanted.Count);
+        }
+    }
+
+    /// <summary>Verdadeiro se a espera terminou porque a configuração mudou.</summary>
+    private async Task<bool> WaitOrRestartAsync(TimeSpan delay, Task restart, CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource finished = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task first = await Task.WhenAny(Task.Delay(delay, _time, finished.Token), restart);
+        await finished.CancelAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+        return first == restart;
+    }
+
+    /// <summary>
     /// Se o lote for recusado pelo conteúdo, divide ao meio até achar o evento que a API não aceita.
     /// </summary>
-    private async Task<Attempt> DeliverAsync(IReadOnlyList<PlatformEvent> batch, CancellationToken cancellationToken)
+    private async Task<DeliveryAttempt> DeliverAsync(
+        PlatformOptions options, IReadOnlyList<PlatformEvent> batch, CancellationToken cancellationToken)
     {
-        Attempt attempt = await PostAsync(batch, cancellationToken);
+        // Mesmo lote, mesmo identificador: repetir o envio não muda a chave de idempotência.
+        string deliveryId = $"{options.Site}-{batch[0].Sequence}-{batch[^1].Sequence}";
+        DeliveryAttempt attempt = await _client.PostAsync(options.Delivery, options.Site, deliveryId, batch, cancellationToken);
 
-        if (attempt.Outcome == Outcome.Delivered)
+        if (attempt.Outcome == DeliveryOutcome.Delivered)
         {
-            _store.MarkDelivered(batch.Select(platformEvent => platformEvent.Sequence));
-            _monitor.RecordSuccess(batch.Count, _time.GetUtcNow());
+            _store.RemoveFromOutbox(batch.Select(platformEvent => platformEvent.Sequence));
+            _monitor.RecordSuccess(batch, _time.GetUtcNow());
             return attempt;
         }
 
-        if (attempt.Outcome == Outcome.Retry)
+        if (attempt.Outcome == DeliveryOutcome.Retry)
         {
             return attempt;
         }
@@ -115,124 +149,25 @@ public sealed class DeliveryWorker : BackgroundService
         if (batch.Count == 1)
         {
             _store.MarkRejected(batch[0].Sequence, attempt.Error!);
+            _monitor.RecordRejection(_time.GetUtcNow());
             _logger.LogWarning("Evento {Id} recusado pela API externa: {Error}", batch[0].Id, attempt.Error);
             return attempt;
         }
 
         int middle = batch.Count / 2;
-        Attempt firstHalf = await DeliverAsync(batch.Take(middle).ToList(), cancellationToken);
+        DeliveryAttempt firstHalf = await DeliverAsync(options, batch.Take(middle).ToList(), cancellationToken);
 
-        return firstHalf.Outcome == Outcome.Retry
+        return firstHalf.Outcome == DeliveryOutcome.Retry
             ? firstHalf
-            : await DeliverAsync(batch.Skip(middle).ToList(), cancellationToken);
+            : await DeliverAsync(options, batch.Skip(middle).ToList(), cancellationToken);
     }
 
-    private async Task<Attempt> PostAsync(IReadOnlyList<PlatformEvent> batch, CancellationToken cancellationToken)
-    {
-        using HttpRequestMessage request = BuildRequest(batch);
-
-        try
-        {
-            using HttpClient client = _httpClients.CreateClient(HttpClientName);
-            using HttpResponseMessage response = await client.SendAsync(request, cancellationToken);
-
-            if (response.IsSuccessStatusCode)
-            {
-                return new Attempt(Outcome.Delivered);
-            }
-
-            string error = await DescribeAsync(response, cancellationToken);
-
-            return IsContentRejection(response.StatusCode)
-                ? new Attempt(Outcome.Rejected, error)
-                : new Attempt(Outcome.Retry, error, RetryAfter(response));
-        }
-        catch (HttpRequestException exception)
-        {
-            return new Attempt(Outcome.Retry, exception.Message);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new Attempt(Outcome.Retry, $"sem resposta em {_options.Delivery.TimeoutSeconds} s");
-        }
-    }
-
-    private HttpRequestMessage BuildRequest(IReadOnlyList<PlatformEvent> batch)
-    {
-        DeliveryOptions delivery = _options.Delivery;
-
-        // Mesmo lote, mesmo identificador: repetir o envio não muda a chave de idempotência.
-        string deliveryId = $"{_options.Site}-{batch[0].Sequence}-{batch[^1].Sequence}";
-        string body = PayloadFormatter.Format(delivery.Format, _options.Site, deliveryId, batch);
-
-        HttpRequestMessage request = new(HttpMethod.Post, delivery.Url)
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json")
-        };
-        request.Headers.TryAddWithoutValidation("Idempotency-Key", deliveryId);
-
-        foreach ((string name, string value) in delivery.Headers)
-        {
-            request.Headers.TryAddWithoutValidation(name, value);
-        }
-
-        if (!string.IsNullOrEmpty(delivery.SigningSecret))
-        {
-            long now = _time.GetUtcNow().ToUnixTimeSeconds();
-            request.Headers.TryAddWithoutValidation(
-                "X-Rfid-Signature", PayloadFormatter.Sign(delivery.SigningSecret, now, body));
-        }
-
-        return request;
-    }
-
-    /// <summary>
-    /// Só estes códigos dizem "este conteúdo nunca vai ser aceito". Um 401 ou 404 é erro de
-    /// configuração: descartar eventos por causa dele perderia dados.
-    /// </summary>
-    private static bool IsContentRejection(HttpStatusCode status)
-    {
-        return status is HttpStatusCode.BadRequest
-            or HttpStatusCode.RequestEntityTooLarge
-            or HttpStatusCode.UnprocessableEntity;
-    }
-
-    private TimeSpan? RetryAfter(HttpResponseMessage response)
-    {
-        TimeSpan? requested = response.Headers.RetryAfter?.Delta
-            ?? (response.Headers.RetryAfter?.Date - _time.GetUtcNow());
-
-        if (requested is null || requested <= TimeSpan.Zero)
-        {
-            return null;
-        }
-
-        TimeSpan limit = TimeSpan.FromSeconds(_options.Delivery.MaxBackoffSeconds);
-        return requested < limit ? requested : limit;
-    }
-
-    private TimeSpan Backoff(int failures)
+    private static TimeSpan Backoff(int failures, DeliveryOptions delivery)
     {
         double exponential = InitialBackoff.TotalSeconds * Math.Pow(2, Math.Min(failures, 20));
-        double capped = Math.Min(exponential, _options.Delivery.MaxBackoffSeconds);
+        double capped = Math.Min(exponential, delivery.MaxBackoffSeconds);
 
         // Variação aleatória evita que vários leitores voltem a bater na API no mesmo instante.
         return TimeSpan.FromSeconds(capped * (0.5 + (Random.Shared.NextDouble() / 2)));
     }
-
-    private static async Task<string> DescribeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        string body = await response.Content.ReadAsStringAsync(cancellationToken);
-        string detail = body.Length > MaxErrorLength ? body[..MaxErrorLength] : body;
-        return $"HTTP {(int)response.StatusCode} {detail}".Trim();
-    }
-
-    private enum Outcome
-    {
-        Delivered,
-        Rejected,
-        Retry
-    }
-
-    private readonly record struct Attempt(Outcome Outcome, string? Error = null, TimeSpan? RetryAfter = null);
 }

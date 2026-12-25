@@ -20,8 +20,8 @@ public sealed class PresenceTracker
     /// <summary>Usado quando o leitor não reporta RSSI, para a zona ainda poder ser disputada.</summary>
     private const double AssumedRssiDbm = -65;
 
-    private readonly PresenceOptions _options;
-    private readonly ZoneMap _zones;
+    private PresenceOptions _options;
+    private ZoneMap _zones;
     private readonly Dictionary<string, TagState> _tags = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RecentDeparture> _departures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _offlineReaders = new(StringComparer.OrdinalIgnoreCase);
@@ -61,6 +61,61 @@ public sealed class PresenceTracker
         {
             _offlineReaders.Add(readerId);
         }
+    }
+
+    /// <summary>
+    /// Troca parâmetros e zonas sem perder as tags presentes nem o que foi aprendido delas.
+    /// Quem estava numa zona que mudou de nome passa para a nova, com motivo <c>reconfigured</c>.
+    /// </summary>
+    public IReadOnlyList<TagTransition> Reconfigure(PresenceOptions options, ZoneMap zones)
+    {
+        _options = options;
+        _zones = zones;
+        List<TagTransition> transitions = [];
+
+        foreach (TagState state in _tags.Values)
+        {
+            string previousZone = state.Zone;
+            (string reader, int antenna) = state.Signals.TryGetValue(previousZone, out ZoneSignal? signal)
+                ? signal.Source
+                : (state.ReaderId, state.Antenna);
+
+            state.Zone = zones.Resolve(reader, antenna);
+            state.PendingZone = null;
+            state.PendingReads = 0;
+            RemapSignals(state);
+
+            if (state.Confirmed && state.Zone != previousZone)
+            {
+                // A tag não se mexeu: sem permanência, para não virar movimento nos relatórios.
+                transitions.Add(new TagTransition(
+                    TransitionKind.Moved, ToSnapshot(state), state.LastSeen, previousZone, Reason: "reconfigured"));
+            }
+        }
+
+        return transitions;
+    }
+
+    /// <summary>Fecha as presenças de um leitor que deixou de existir na configuração.</summary>
+    public IReadOnlyList<TagTransition> RemoveReader(string readerId)
+    {
+        List<TagTransition> transitions = [];
+
+        foreach (TagState state in _tags.Values
+            .Where(state => string.Equals(state.ReaderId, readerId, StringComparison.OrdinalIgnoreCase))
+            .ToList())
+        {
+            if (state.Confirmed)
+            {
+                transitions.Add(Depart(state, "reader-removed"));
+            }
+
+            _tags.Remove(state.Epc);
+        }
+
+        _offlineReaders.Remove(readerId);
+        _onlineSince.Remove(readerId);
+        return transitions;
     }
 
     public void Restore(IEnumerable<RestoredPresence> presences)
@@ -265,6 +320,20 @@ public sealed class PresenceTracker
         }
 
         signal.LastSeen = now;
+        signal.Source = (read.ReaderId, read.Antenna);
+    }
+
+    /// <summary>Os sinais são guardados por zona; com zonas novas, cada um vai para a sua.</summary>
+    private void RemapSignals(TagState state)
+    {
+        List<ZoneSignal> signals = state.Signals.Values.OrderBy(signal => signal.Rssi).ToList();
+        state.Signals.Clear();
+
+        foreach (ZoneSignal signal in signals)
+        {
+            // Do mais fraco para o mais forte: se duas zonas se uniram, fica o sinal mais forte.
+            state.Signals[_zones.Resolve(signal.Source.Reader, signal.Source.Antenna)] = signal;
+        }
     }
 
     private bool IsConvincing(TagState state, TagRead read)
@@ -468,6 +537,7 @@ public sealed class PresenceTracker
     {
         public double Rssi { get; set; }
         public DateTimeOffset LastSeen { get; set; }
+        public (string Reader, int Antenna) Source { get; set; }
     }
 
     private sealed class TagState

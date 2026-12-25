@@ -1,11 +1,12 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Options;
 using Rfid.Platform.Core.Filtering;
 using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Core.Presence;
+using Rfid.Platform.Core.Stats;
 using Rfid.Platform.Host.Configuration;
+using static Rfid.Platform.Host.Storage.SqliteDatabase;
 
 namespace Rfid.Platform.Host.Storage;
 
@@ -20,10 +21,22 @@ public sealed record EventQuery
     public bool Latest { get; init; }
 }
 
+/// <summary>Resumo das entregas de uma hora.</summary>
+public sealed record DeliveryHour(DateTimeOffset Hour)
+{
+    public int Requests { get; init; }
+    public int Failures { get; init; }
+    public int Delivered { get; init; }
+    public int Rejected { get; init; }
+
+    /// <summary>Soma da espera de cada evento entre ser gerado e ser entregue.</summary>
+    public double DelaySeconds { get; init; }
+}
+
 public sealed record RejectedDelivery(PlatformEvent Event, string? Error);
 
 /// <summary>
-/// Log de eventos, fila de saída, regras e insights em um arquivo SQLite.
+/// Log de eventos, fila de saída, regras, insights e contadores por hora.
 /// O evento e seu lugar na fila de saída são gravados na mesma transação,
 /// então nenhum evento registrado fica sem ser entregue.
 /// </summary>
@@ -31,18 +44,11 @@ public sealed class PlatformStore
 {
     private const string LastAliveKey = "last-alive";
 
-    private readonly string _connectionString;
+    private readonly SqliteDatabase _database;
 
-    /// <summary>O SQLite aceita um escritor por vez; o lock evita esperar pelo busy timeout.</summary>
-    private readonly Lock _writeGate = new();
-
-    public PlatformStore(IOptions<PlatformOptions> options, IHostEnvironment environment)
+    public PlatformStore(SqliteDatabase database)
     {
-        string path = Path.GetFullPath(options.Value.Storage.Path, environment.ContentRootPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-
-        _connectionString = new SqliteConnectionStringBuilder { DataSource = path }.ToString();
-        CreateSchema();
+        _database = database;
     }
 
     public void Append(IReadOnlyCollection<PlatformEvent> events, Func<PlatformEvent, bool> shouldDeliver)
@@ -52,7 +58,7 @@ public sealed class PlatformStore
             return;
         }
 
-        Write((connection, transaction) =>
+        _database.Write((connection, transaction) =>
         {
             using SqliteCommand insertEvent = Command(connection, transaction, """
                 INSERT INTO events (id, type, occurred_at, epc, zone, dwell, dwell_zone, flow, payload)
@@ -89,7 +95,7 @@ public sealed class PlatformStore
 
     public IReadOnlyList<PlatformEvent> QueryEvents(EventQuery query)
     {
-        return Read(
+        return _database.Read(
             $"""
             SELECT seq, payload FROM events
             WHERE seq > $after
@@ -110,7 +116,7 @@ public sealed class PlatformStore
 
     public IReadOnlyDictionary<string, int> CountByType(DateTimeOffset since)
     {
-        return Read(
+        return _database.Read(
             "SELECT type, COUNT(*) FROM events WHERE occurred_at >= $since GROUP BY type",
             command => Bind(command, "$since", since.ToUnixTimeMilliseconds()),
             reader => (Type: reader.GetString(0), Count: reader.GetInt32(1)))
@@ -121,7 +127,7 @@ public sealed class PlatformStore
     {
         const long hour = 3_600_000;
 
-        return Read(
+        return _database.Read(
             """
             SELECT occurred_at / $hour, COUNT(*) FROM events
             WHERE type = $type AND occurred_at >= $from AND occurred_at < $until
@@ -140,7 +146,7 @@ public sealed class PlatformStore
 
     public IReadOnlyList<(string Zone, double Seconds)> Dwells(DateTimeOffset since, int limit)
     {
-        return Read(
+        return _database.Read(
             """
             SELECT dwell_zone, dwell FROM events
             WHERE dwell_zone IS NOT NULL AND occurred_at >= $since
@@ -169,7 +175,7 @@ public sealed class PlatformStore
     {
         DateTimeOffset lastAlive = GetLastAlive();
 
-        return Read(
+        return _database.Read(
             """
             SELECT seq, payload FROM events
             WHERE seq IN (SELECT MAX(seq) FROM events WHERE epc IS NOT NULL GROUP BY epc)
@@ -189,10 +195,97 @@ public sealed class PlatformStore
             .ToList();
     }
 
+    /// <summary>
+    /// Leitores que estavam conectados quando o processo parou, e até quando ele esteve vivo.
+    /// </summary>
+    public (IReadOnlyList<string> Readers, DateTimeOffset Until) GetReadersLeftOnline()
+    {
+        List<PlatformEvent> events = _database.Read(
+            """
+            SELECT seq, payload FROM events
+            WHERE type IN ('reader.online', 'reader.offline') ORDER BY occurred_at, seq
+            """,
+            null,
+            ReadEvent);
+
+        List<PlatformEvent> last = events
+            .GroupBy(entry => entry.ReaderId!, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.Last())
+            .Where(entry => entry.Type == EventTypes.ReaderOnline)
+            .ToList();
+        DateTimeOffset lastAlive = GetLastAlive();
+        DateTimeOffset until = last.Select(entry => entry.OccurredAt).Append(lastAlive).Max();
+        return (last.Select(entry => entry.ReaderId!).ToList(), until);
+    }
+
+    /// <summary>Soma contadores novos aos que já existem para a mesma hora.</summary>
+    public void AddUsage(IReadOnlyCollection<MeterReading> readings, IReadOnlyCollection<DeliveryHour> deliveries)
+    {
+        _database.Write((connection, transaction) =>
+        {
+            using SqliteCommand antennas = Command(connection, transaction, """
+                INSERT INTO read_hours (hour, reader, antenna, reads, ignored, ghosts, sightings, rssi_sum, rssi_count)
+                VALUES ($hour, $reader, $antenna, $reads, $ignored, $ghosts, $sightings, $rssiSum, $rssiCount)
+                ON CONFLICT (hour, reader, antenna) DO UPDATE SET
+                  reads = reads + excluded.reads, ignored = ignored + excluded.ignored,
+                  ghosts = ghosts + excluded.ghosts, sightings = sightings + excluded.sightings,
+                  rssi_sum = rssi_sum + excluded.rssi_sum, rssi_count = rssi_count + excluded.rssi_count
+                """);
+            using SqliteCommand rules = Command(connection, transaction, """
+                INSERT INTO rule_hours (hour, rule_id, reads) VALUES ($hour, $rule, $reads)
+                ON CONFLICT (hour, rule_id) DO UPDATE SET reads = reads + excluded.reads
+                """);
+            using SqliteCommand delivery = Command(connection, transaction, """
+                INSERT INTO delivery_hours (hour, delivered, requests, failures, rejected, delay_sum)
+                VALUES ($hour, $delivered, $requests, $failures, $rejected, $delay)
+                ON CONFLICT (hour) DO UPDATE SET
+                  delivered = delivered + excluded.delivered, requests = requests + excluded.requests,
+                  failures = failures + excluded.failures, rejected = rejected + excluded.rejected,
+                  delay_sum = delay_sum + excluded.delay_sum
+                """);
+
+            foreach (AntennaHour entry in readings.SelectMany(reading => reading.Antennas))
+            {
+                antennas.Parameters.Clear();
+                Bind(antennas, "$hour", entry.Hour.ToUnixTimeMilliseconds());
+                Bind(antennas, "$reader", entry.ReaderId);
+                Bind(antennas, "$antenna", entry.Antenna);
+                Bind(antennas, "$reads", entry.Reads);
+                Bind(antennas, "$ignored", entry.Ignored);
+                Bind(antennas, "$ghosts", entry.Ghosts);
+                Bind(antennas, "$sightings", entry.Sightings);
+                Bind(antennas, "$rssiSum", entry.RssiSum);
+                Bind(antennas, "$rssiCount", entry.RssiCount);
+                antennas.ExecuteNonQuery();
+            }
+
+            foreach (RuleHour entry in readings.SelectMany(reading => reading.Rules))
+            {
+                rules.Parameters.Clear();
+                Bind(rules, "$hour", entry.Hour.ToUnixTimeMilliseconds());
+                Bind(rules, "$rule", entry.RuleId);
+                Bind(rules, "$reads", entry.Reads);
+                rules.ExecuteNonQuery();
+            }
+
+            foreach (DeliveryHour entry in deliveries)
+            {
+                delivery.Parameters.Clear();
+                Bind(delivery, "$hour", entry.Hour.ToUnixTimeMilliseconds());
+                Bind(delivery, "$delivered", entry.Delivered);
+                Bind(delivery, "$requests", entry.Requests);
+                Bind(delivery, "$failures", entry.Failures);
+                Bind(delivery, "$rejected", entry.Rejected);
+                Bind(delivery, "$delay", entry.DelaySeconds);
+                delivery.ExecuteNonQuery();
+            }
+        });
+    }
+
     /// <summary>Marca que o processo estava vivo, para saber até quando as presenças abertas valem.</summary>
     public void SaveLastAlive(DateTimeOffset now)
     {
-        Execute(
+        _database.Execute(
             "INSERT INTO meta (key, value) VALUES ($key, $value) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             command =>
             {
@@ -203,7 +296,7 @@ public sealed class PlatformStore
 
     public IReadOnlyList<IgnoreRule> GetRules()
     {
-        return Read("SELECT payload FROM rules ORDER BY id", _ => { },
+        return _database.Read("SELECT payload FROM rules ORDER BY id", null,
             reader => PlatformJson.Deserialize<IgnoreRule>(reader.GetString(0)));
     }
 
@@ -214,12 +307,12 @@ public sealed class PlatformStore
 
     public bool DeleteRule(string id)
     {
-        return Execute("DELETE FROM rules WHERE id = $id", command => Bind(command, "$id", id)) > 0;
+        return _database.Execute("DELETE FROM rules WHERE id = $id", command => Bind(command, "$id", id)) > 0;
     }
 
     public IReadOnlyList<Insight> GetInsights()
     {
-        return Read("SELECT payload FROM insights", _ => { },
+        return _database.Read("SELECT payload FROM insights", null,
             reader => PlatformJson.Deserialize<Insight>(reader.GetString(0)));
     }
 
@@ -230,7 +323,7 @@ public sealed class PlatformStore
 
     public IReadOnlyList<PlatformEvent> PeekOutbox(int limit)
     {
-        return Read(
+        return _database.Read(
             """
             SELECT e.seq, e.payload FROM outbox o JOIN events e ON e.seq = o.seq
             WHERE o.rejected = 0 ORDER BY o.seq LIMIT $limit
@@ -239,9 +332,9 @@ public sealed class PlatformStore
             ReadEvent);
     }
 
-    public void MarkDelivered(IEnumerable<long> sequences)
+    public void RemoveFromOutbox(IEnumerable<long> sequences)
     {
-        Write((connection, transaction) =>
+        _database.Write((connection, transaction) =>
         {
             using SqliteCommand command = Command(connection, transaction, "DELETE FROM outbox WHERE seq = $seq");
 
@@ -256,7 +349,7 @@ public sealed class PlatformStore
 
     public void MarkRejected(long sequence, string error)
     {
-        Execute("UPDATE outbox SET rejected = 1, error = $error WHERE seq = $seq", command =>
+        _database.Execute("UPDATE outbox SET rejected = 1, error = $error WHERE seq = $seq", command =>
         {
             Bind(command, "$seq", sequence);
             Bind(command, "$error", error);
@@ -265,7 +358,7 @@ public sealed class PlatformStore
 
     public IReadOnlyList<RejectedDelivery> GetRejected(int limit)
     {
-        return Read(
+        return _database.Read(
             """
             SELECT e.seq, e.payload, o.error FROM outbox o JOIN events e ON e.seq = o.seq
             WHERE o.rejected = 1 ORDER BY o.seq DESC LIMIT $limit
@@ -276,24 +369,24 @@ public sealed class PlatformStore
 
     public int RetryRejected()
     {
-        return Execute("UPDATE outbox SET rejected = 0, error = NULL WHERE rejected = 1", _ => { });
+        return _database.Execute("UPDATE outbox SET rejected = 0, error = NULL WHERE rejected = 1");
     }
 
     public int DiscardRejected()
     {
-        return Execute("DELETE FROM outbox WHERE rejected = 1", _ => { });
+        return _database.Execute("DELETE FROM outbox WHERE rejected = 1");
     }
 
     public (int Pending, int Rejected, DateTimeOffset? OldestPendingAt) GetOutboxStatus()
     {
-        return Read(
+        return _database.Read(
             """
             SELECT
               (SELECT COUNT(*) FROM outbox WHERE rejected = 0),
               (SELECT COUNT(*) FROM outbox WHERE rejected = 1),
               (SELECT e.occurred_at FROM outbox o JOIN events e ON e.seq = o.seq WHERE o.rejected = 0 ORDER BY o.seq LIMIT 1)
             """,
-            _ => { },
+            null,
             reader => (reader.GetInt32(0), reader.GetInt32(1),
                 reader.IsDBNull(2) ? (DateTimeOffset?)null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2))))[0];
     }
@@ -301,7 +394,7 @@ public sealed class PlatformStore
     /// <summary>Descarta os mais antigos da fila de saída quando ela passa do teto.</summary>
     public int TrimOutbox(int maxPending)
     {
-        return Execute(
+        return _database.Execute(
             """
             DELETE FROM outbox WHERE rejected = 0 AND seq <= (
               SELECT seq FROM outbox WHERE rejected = 0 ORDER BY seq DESC LIMIT 1 OFFSET $max)
@@ -310,15 +403,25 @@ public sealed class PlatformStore
     }
 
     /// <summary>
-    /// Apaga eventos antigos, menos os que ainda serão entregues e os que mantêm uma presença aberta.
+    /// Apaga eventos antigos, menos os que ainda serão entregues, os que mantêm uma presença aberta
+    /// e o último de cada leitor, que diz se ele está conectado.
     /// </summary>
     public int Prune(DateTimeOffset before)
     {
-        return Execute(
+        foreach (string table in new[] { "read_hours", "rule_hours", "delivery_hours" })
+        {
+            _database.Execute($"DELETE FROM {table} WHERE hour < $before",
+                command => Bind(command, "$before", before.ToUnixTimeMilliseconds()));
+        }
+
+        return _database.Execute(
             """
             DELETE FROM events
             WHERE occurred_at < $before
               AND seq NOT IN (SELECT seq FROM outbox)
+              AND seq NOT IN (
+                SELECT MAX(seq) FROM events WHERE type IN ('reader.online', 'reader.offline')
+                GROUP BY json_extract(payload, '$.readerId'))
               AND NOT (epc IS NOT NULL AND type <> $departed
                 AND seq = (SELECT MAX(last.seq) FROM events last WHERE last.epc = events.epc))
             """,
@@ -329,44 +432,9 @@ public sealed class PlatformStore
             });
     }
 
-    private void CreateSchema()
-    {
-        Execute(
-            """
-            PRAGMA journal_mode = WAL;
-
-            CREATE TABLE IF NOT EXISTS events (
-              seq INTEGER PRIMARY KEY AUTOINCREMENT,
-              id TEXT NOT NULL,
-              type TEXT NOT NULL,
-              occurred_at INTEGER NOT NULL,
-              epc TEXT,
-              zone TEXT,
-              dwell REAL,
-              dwell_zone TEXT,
-              flow TEXT,
-              payload TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS ix_events_time ON events (occurred_at, type);
-            CREATE INDEX IF NOT EXISTS ix_events_epc ON events (epc, seq) WHERE epc IS NOT NULL;
-
-            CREATE TABLE IF NOT EXISTS outbox (
-              seq INTEGER PRIMARY KEY,
-              rejected INTEGER NOT NULL DEFAULT 0,
-              error TEXT
-            );
-            CREATE INDEX IF NOT EXISTS ix_outbox_rejected ON outbox (rejected, seq);
-
-            CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS insights (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            """,
-            _ => { });
-    }
-
     private DateTimeOffset GetLastAlive()
     {
-        string? value = Read("SELECT value FROM meta WHERE key = $key",
+        string? value = _database.Read("SELECT value FROM meta WHERE key = $key",
             command => Bind(command, "$key", LastAliveKey),
             reader => reader.GetString(0)).FirstOrDefault();
 
@@ -377,7 +445,7 @@ public sealed class PlatformStore
 
     private IReadOnlyList<(string Name, int Count)> CountGrouped(string column, string condition, DateTimeOffset since)
     {
-        return Read(
+        return _database.Read(
             $"""
             SELECT {column}, COUNT(*) FROM events
             WHERE occurred_at >= $since AND {condition}
@@ -389,76 +457,13 @@ public sealed class PlatformStore
 
     private void SaveDocument(string table, string id, string payload)
     {
-        Execute(
+        _database.Execute(
             $"INSERT INTO {table} (id, payload) VALUES ($id, $payload) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload",
             command =>
             {
                 Bind(command, "$id", id);
                 Bind(command, "$payload", payload);
             });
-    }
-
-    private int Execute(string sql, Action<SqliteCommand> bind)
-    {
-        lock (_writeGate)
-        {
-            using SqliteConnection connection = Open();
-            using SqliteCommand command = Command(connection, null, sql);
-            bind(command);
-            return command.ExecuteNonQuery();
-        }
-    }
-
-    private void Write(Action<SqliteConnection, SqliteTransaction> work)
-    {
-        lock (_writeGate)
-        {
-            using SqliteConnection connection = Open();
-            using SqliteTransaction transaction = connection.BeginTransaction();
-            work(connection, transaction);
-            transaction.Commit();
-        }
-    }
-
-    private List<T> Read<T>(string sql, Action<SqliteCommand> bind, Func<SqliteDataReader, T> map)
-    {
-        using SqliteConnection connection = Open();
-        using SqliteCommand command = Command(connection, null, sql);
-        bind(command);
-
-        using SqliteDataReader reader = command.ExecuteReader();
-        List<T> rows = [];
-
-        while (reader.Read())
-        {
-            rows.Add(map(reader));
-        }
-
-        return rows;
-    }
-
-    private SqliteConnection Open()
-    {
-        SqliteConnection connection = new(_connectionString);
-        connection.Open();
-
-        // Em WAL, NORMAL não corrompe o banco em queda de energia e poupa a memória flash do leitor.
-        using SqliteCommand pragma = Command(connection, null, "PRAGMA synchronous = NORMAL");
-        pragma.ExecuteNonQuery();
-        return connection;
-    }
-
-    private static SqliteCommand Command(SqliteConnection connection, SqliteTransaction? transaction, string sql)
-    {
-        SqliteCommand command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = sql;
-        return command;
-    }
-
-    private static void Bind(SqliteCommand command, string name, object? value)
-    {
-        command.Parameters.AddWithValue(name, value ?? DBNull.Value);
     }
 
     private static PlatformEvent ReadEvent(SqliteDataReader reader)

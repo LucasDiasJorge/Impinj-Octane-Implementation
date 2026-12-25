@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Http.HttpResults;
-using Microsoft.Extensions.Options;
 using Rfid.Platform.Core;
 using Rfid.Platform.Core.Epc;
 using Rfid.Platform.Core.Filtering;
@@ -27,6 +26,8 @@ public static class Endpoints
         MapRules(api.MapGroup("/rules").WithTags("Filtro de ignore"));
         MapInsights(api.MapGroup("/insights").WithTags("Insights"));
         MapDelivery(api.MapGroup("/delivery").WithTags("Entrega"));
+        api.MapGroup("/reports").WithTags("Relatórios").MapReports();
+        api.MapGroup("/settings").WithTags("Configurações").MapSettings();
     }
 
     private static void MapMonitoring(RouteGroupBuilder api)
@@ -162,13 +163,13 @@ public static class Endpoints
         ReadQueue queue,
         DeliveryMonitor delivery,
         TimeProvider time,
-        IOptions<PlatformOptions> options)
+        LiveOptions options)
     {
         DateTimeOffset now = time.GetUtcNow();
 
         return new Overview
         {
-            Site = options.Value.Site,
+            Site = options.Current.Site,
             Now = now,
             Totals = engine.GetTotals(),
             DroppedReads = queue.Dropped,

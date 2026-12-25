@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Rfid.Platform.Core;
 using Rfid.Platform.Core.Model;
 
@@ -44,6 +45,9 @@ public enum DeliveryFormat
 
 public sealed class DeliveryOptions
 {
+    /// <summary>Pausa a entrega sem perder o endereço. Eventos gerados durante a pausa não entram na fila.</summary>
+    public bool Enabled { get; set; } = true;
+
     /// <summary>Endereço da API externa. Vazio desliga a entrega.</summary>
     public string? Url { get; set; }
 
@@ -65,7 +69,7 @@ public sealed class DeliveryOptions
     /// <summary>Teto da fila em disco. Acima disso os eventos mais antigos são descartados.</summary>
     public int MaxPending { get; set; } = 200_000;
 
-    public bool IsEnabled => !string.IsNullOrWhiteSpace(Url);
+    public bool IsEnabled => Enabled && !string.IsNullOrWhiteSpace(Url);
 
     public bool ShouldDeliver(PlatformEvent platformEvent)
     {
@@ -121,6 +125,7 @@ public sealed class ReaderOptions
 
     public SimulatorOptions Simulator { get; set; } = new();
 
+    [JsonIgnore]
     public IReadOnlyList<int> EnabledAntennas => Antennas.Length == 0 ? [1] : Antennas;
 }
 
