@@ -15,6 +15,7 @@ Coletânea de exemplos práticos usando o SDK Octane da Impinj para leitores RFI
 | [report-server-rule](report-server-rule/) | Envia leituras pra API REST com debounce |
 | [write-tag-data](write-tag-data/) | Gravação de EPC em tags (cuidado!) |
 | [structured](structured/Service/) | Versão mais "enterprise" com DI e filas |
+| [platform](platform/) | Plataforma completa: filtro de ignore, presença, insights, painel e entrega para API externa |
 
 ## Pré-requisitos
 
@@ -104,6 +105,9 @@ Envia cada leitura pra uma API REST, mas com um filtro temporal pra não floodar
 
 ### structured
 Uma versão mais organizada usando injeção de dependência, filas de processamento, configuração via appsettings. Se você for fazer algo pra produção, olha esse.
+
+### platform
+O RFID Hub: junta tudo num serviço com painel web. Transforma leituras cruas em eventos (entrou, mudou de zona, saiu), filtra o que não interessa, avisa quando algo está estranho e entrega pra sua API com fila em disco. Dá pra rodar sem leitor, com simulador. Veja o [README](platform/README.md).
 
 ## Troubleshooting
 
