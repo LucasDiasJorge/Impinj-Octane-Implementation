@@ -1,0 +1,63 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>Rfid.Platform.Host</RootNamespace>
+    <AssemblyName>rfid-platform</AssemblyName>
+    <!-- O leitor embarcado não traz ICU. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <WebDir>$(MSBuildThisFileDirectory)..\..\web\</WebDir>
+    <WebStamp>$(MSBuildThisFileDirectory)$(BaseIntermediateOutputPath)web.stamp</WebStamp>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="9.0.23" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.23" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rfid.Platform.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rfid.Platform.Core\Rfid.Platform.Core.csproj" />
+    <ProjectReference Include="..\..\..\src\Impinj.Helpers\Impinj.Helpers.csproj" />
+  </ItemGroup>
+
+  <!--
+    O front-end (web/, em TypeScript) é compilado para wwwroot. Use -p:SkipWeb=true para pular.
+    Sem Node.js o build segue só com a API, para não travar quem compila a solução inteira;
+    o publish falha, porque publicar sem painel seria engano.
+  -->
+  <ItemGroup>
+    <WebSource Include="$(WebDir)src\**\*;$(WebDir)public\**\*;$(WebDir)*.json;$(WebDir)build.mjs" />
+  </ItemGroup>
+
+  <Target Name="BuildWeb" BeforeTargets="AssignTargetPaths" Condition="'$(SkipWeb)' != 'true' And '$(DesignTimeBuild)' != 'true'"
+          Inputs="@(WebSource)" Outputs="$(WebStamp);$(MSBuildThisFileDirectory)wwwroot\index.html">
+    <Exec Command="node --version" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="NodeExitCode" />
+    </Exec>
+    <PropertyGroup>
+      <HasNode Condition="'$(NodeExitCode)' == '0'">true</HasNode>
+      <NoNodeMessage>O painel precisa do Node.js 20 ou mais novo para compilar.</NoNodeMessage>
+    </PropertyGroup>
+    <Error Condition="'$(HasNode)' != 'true' And '$(_IsPublishing)' == 'true'" Text="$(NoNodeMessage) Instale-o, ou publique só a API com -p:SkipWeb=true." />
+    <Warning Condition="'$(HasNode)' != 'true'" Text="$(NoNodeMessage) Seguindo só com a API." />
+    <Exec Condition="'$(HasNode)' == 'true'" Command="npm ci --no-fund --no-audit" WorkingDirectory="$(WebDir)" StandardOutputImportance="low" />
+    <Exec Condition="'$(HasNode)' == 'true'" Command="npm run build --silent" WorkingDirectory="$(WebDir)" />
+    <MakeDir Directories="$(BaseIntermediateOutputPath)" />
+    <Touch Condition="'$(HasNode)' == 'true'" Files="$(WebStamp)" AlwaysCreate="true" />
+  </Target>
+
+  <!-- Num clone limpo o wwwroot nasce durante o build, depois que o MSBuild já listou os arquivos. -->
+  <Target Name="IncludeWebOutput" AfterTargets="BuildWeb" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <WebOutput Include="wwwroot\**\*" Exclude="@(Content)" />
+      <Content Include="@(WebOutput)" />
+    </ItemGroup>
+  </Target>
+
+</Project>
