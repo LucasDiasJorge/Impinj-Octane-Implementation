@@ -247,6 +247,37 @@ public sealed class OutboxTests : IDisposable
         Assert.Equal(1, outbox.LostReads);
     }
 
+    [Fact]
+    public void ABrokenDiskDoesNotStopTheReadsNorFloodTheCentral()
+    {
+        // Um arquivo no lugar da pasta: nada pode ser criado ali.
+        string blocked = Path.Combine(_directory, "ocupado");
+        File.WriteAllText(blocked, "");
+        Outbox outbox = new(blocked, NullLogger<Outbox>.Instance);
+        List<EdgeBatch> sent = Enumerable.Range(0, EdgeProtocol.MaxBatches * 3).Select(_ => Batch()).ToList();
+        sent.ForEach(outbox.Add);
+
+        Assert.NotNull(outbox.Error);
+        List<string> received = [];
+
+        while (outbox.Peek() is { } page)
+        {
+            Assert.InRange(page.Batches.Count, 1, EdgeProtocol.MaxBatches);
+            received.AddRange(page.Batches.Select(batch => batch.Id));
+            outbox.Confirm(page);
+        }
+
+        Assert.Equal(sent.Select(batch => batch.Id), received);
+        Assert.Equal(0, outbox.LostReads);
+
+        // O disco voltou: o próximo acúmulo já vai para ele, em arquivos que cabem em um envio.
+        sent.ForEach(outbox.Add);
+        File.Delete(blocked);
+        outbox.Save();
+        Assert.Null(outbox.Error);
+        Assert.Equal(3, Directory.GetFiles(blocked).Length);
+    }
+
     private Outbox Open()
     {
         return new Outbox(_directory, NullLogger<Outbox>.Instance);

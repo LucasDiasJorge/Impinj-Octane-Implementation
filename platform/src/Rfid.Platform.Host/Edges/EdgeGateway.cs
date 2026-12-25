@@ -35,6 +35,7 @@ public sealed class EdgeGateway
     private readonly PlatformEngine _engine;
     private readonly EventLog _events;
     private readonly EdgeKeys _keys;
+    private readonly EdgeUpdates _updates;
     private readonly LiveOptions _options;
     private readonly TimeProvider _time;
     private readonly ILogger<EdgeGateway> _logger;
@@ -46,11 +47,13 @@ public sealed class EdgeGateway
     private DateTimeOffset _startedFrom;
 
     public EdgeGateway(
-        PlatformEngine engine, EventLog events, EdgeKeys keys, LiveOptions options, TimeProvider time, ILogger<EdgeGateway> logger)
+        PlatformEngine engine, EventLog events, EdgeKeys keys, EdgeUpdates updates, LiveOptions options, TimeProvider time,
+        ILogger<EdgeGateway> logger)
     {
         _engine = engine;
         _events = events;
         _keys = keys;
+        _updates = updates;
         _options = options;
         _time = time;
         _logger = logger;
@@ -79,11 +82,33 @@ public sealed class EdgeGateway
         }
 
         EdgeConfig? wanted = GetConfig(readerId);
+        bool rejected = wanted is not null && wanted.Revision == sync.Edge.RejectedRevision;
+        bool retry = rejected && WantsRetry(readerId, wanted!.Revision);
+
         return new EdgeSyncReply
         {
             Now = _time.GetUtcNow(),
-            Config = wanted?.Revision == sync.Edge.Revision ? null : wanted
+            Config = wanted?.Revision == sync.Edge.Revision || (rejected && !retry) ? null : wanted,
+            RetryConfig = retry,
+            Update = _updates.Follow(readerId, sync.Edge.Package)
         };
+    }
+
+    /// <summary>Insiste na configuração que o edge largou, no próximo contato dele.</summary>
+    /// <returns>Se havia uma configuração largada.</returns>
+    public bool RetryConfig(string readerId)
+    {
+        if (Find(readerId) is not { ConfigRejected: true } edge)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            SessionOf(edge.ReaderId).RetryRevision = edge.Revision;
+        }
+
+        return true;
     }
 
     public IReadOnlyList<EdgeView> List()
@@ -114,6 +139,7 @@ public sealed class EdgeGateway
         }
 
         _keys.KeepOnly(readers.Keys.ToList());
+        _updates.KeepOnly(readers.Where(reader => reader.Value.Connection == ReaderConnection.Edge).Select(reader => reader.Key).ToList());
     }
 
     /// <summary>A execução anterior já contou até aqui o que os leitores faziam.</summary>
@@ -199,6 +225,13 @@ public sealed class EdgeGateway
         session.Lost = false;
         session.LastContactAt = now;
         session.Report = sync.Edge;
+
+        // O edge já aceitou tentar de novo; se recusar outra vez, só com outro pedido.
+        if (session.RetryRevision != sync.Edge.RejectedRevision)
+        {
+            session.RetryRevision = null;
+        }
+
         MeasureClock(session, sync.Edge, now);
         _engine.SetClockSkew(readerId, Math.Round((now - sync.Edge.Clock).TotalSeconds, 1));
 
@@ -327,7 +360,12 @@ public sealed class EdgeGateway
                 StartedAt = report is null ? null : report.StartedAt + session!.ClockOffset,
                 Revision = wanted?.Revision ?? string.Empty,
                 AppliedRevision = report?.Revision,
+                ConfigTesting = report?.ConfigOnTrial == true && report.Revision == wanted?.Revision,
+                ConfigRejected = report?.RejectedRevision is { } rejected && rejected == wanted?.Revision,
                 ConfigError = report?.ConfigError,
+                Health = report?.Health,
+                Package = report?.Package,
+                Update = _updates.Find(readerId),
                 StoredBytes = report?.StoredBytes ?? 0,
                 StoredSince = report?.StoredSince,
                 RawReads = report?.RawReads ?? 0,
@@ -359,6 +397,14 @@ public sealed class EdgeGateway
             }
 
             return session.Config;
+        }
+    }
+
+    private bool WantsRetry(string readerId, string revision)
+    {
+        lock (_gate)
+        {
+            return SessionOf(readerId).RetryRevision == revision;
         }
     }
 
@@ -424,6 +470,10 @@ public sealed class EdgeGateway
         public Queue<TimeSpan> ClockSamples { get; } = new();
 
         public EdgeConfig? Config { get; set; }
+
+        /// <summary>Configuração em que alguém pediu para insistir.</summary>
+        public string? RetryRevision { get; set; }
+
         public (PlatformOptions Options, IReadOnlyList<IgnoreRule> Rules) ConfigSource { get; set; }
 
         /// <summary>O edge reenvia quando a confirmação se perde no caminho.</summary>

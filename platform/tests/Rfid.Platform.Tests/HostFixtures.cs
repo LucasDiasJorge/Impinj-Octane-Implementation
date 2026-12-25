@@ -13,6 +13,31 @@ using Rfid.Platform.Host.Storage;
 
 namespace Rfid.Platform.Tests;
 
+internal static class TemporaryFolder
+{
+    /// <summary>
+    /// As conexões do SQLite são compartilhadas pelo processo: outro teste pode estar fechando uma
+    /// deste banco agora, o que cria e apaga arquivos na pasta.
+    /// </summary>
+    public static void Delete(string path)
+    {
+        const int Attempts = 10;
+        SqliteConnection.ClearAllPools();
+
+        for (int attempt = 1; Directory.Exists(path); attempt++)
+        {
+            try
+            {
+                Directory.Delete(path, recursive: true);
+            }
+            catch (IOException) when (attempt < Attempts)
+            {
+                Thread.Sleep(50);
+            }
+        }
+    }
+}
+
 /// <summary>Banco em arquivo temporário, apagado ao final.</summary>
 internal sealed class TemporaryStore : IDisposable
 {
@@ -44,17 +69,16 @@ internal sealed class TemporaryStore : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
-        Directory.Delete(_directory, recursive: true);
+        TemporaryFolder.Delete(_directory);
     }
+}
 
-    private sealed class TestEnvironment(string root) : IHostEnvironment
-    {
-        public string EnvironmentName { get; set; } = "Test";
-        public string ApplicationName { get; set; } = "Test";
-        public string ContentRootPath { get; set; } = root;
-        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
-    }
+internal sealed class TestEnvironment(string root = "/") : IHostEnvironment
+{
+    public string EnvironmentName { get; set; } = "Test";
+    public string ApplicationName { get; set; } = "Test";
+    public string ContentRootPath { get; set; } = root;
+    public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
 }
 
 internal static class SampleEvents
@@ -172,8 +196,7 @@ public sealed class PlatformFactory : WebApplicationFactory<Program>
 
         if (disposing && _ownsDirectory && Directory.Exists(_directory))
         {
-            SqliteConnection.ClearAllPools();
-            Directory.Delete(_directory, recursive: true);
+            TemporaryFolder.Delete(_directory);
         }
     }
 }

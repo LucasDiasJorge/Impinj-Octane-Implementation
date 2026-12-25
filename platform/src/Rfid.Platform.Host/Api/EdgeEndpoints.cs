@@ -18,7 +18,6 @@ public static class EdgeEndpoints
     private const int MaxBodyBytes = 4 << 20;
     private const int MaxIdLength = 64;
     private const int MaxHexLength = 256;
-    private const int MaxTextLength = 500;
     private const int MaxReadsInOne = 1_000_000;
 
     public static void MapEdgeSync(this IEndpointRouteBuilder app)
@@ -33,6 +32,28 @@ public static class EdgeEndpoints
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    public static void MapEdgeDownloads(this IEndpointRouteBuilder app)
+    {
+        app.MapGet($"{EdgeProtocol.ReleasesPath}/{{sha256}}", Download)
+            .WithTags("Edge")
+            .WithSummary("Pacote de versão que a central ofereceu ao rfid-edge (chave do leitor em Authorization: Bearer)")
+            .Produces(StatusCodes.Status200OK, contentType: "application/zip")
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+    }
+
+    private static IResult Download(HttpRequest request, string sha256, EdgeKeys keys, EdgeReleases releases)
+    {
+        if (keys.FindReader(ReadKey(request)) is null)
+        {
+            return Results.Problem("Chave de leitor inválida.", statusCode: StatusCodes.Status401Unauthorized);
+        }
+
+        return releases.FindFile(sha256) is { } path
+            ? Results.File(path, "application/zip", enableRangeProcessing: true)
+            : Results.Problem("A central não tem este pacote.", statusCode: StatusCodes.Status404NotFound);
     }
 
     private static async Task<IResult> SyncAsync(HttpContext context, EdgeKeys keys, EdgeGateway gateway, LiveOptions options)
@@ -84,13 +105,22 @@ public static class EdgeEndpoints
             return "Falta parte do conteúdo.";
         }
 
+        if (new[]
+            {
+                sync.Edge.RejectedRevision, sync.Edge.ConfigError, sync.Edge.Health?.RestartReason, sync.Edge.Health?.StorageError,
+                sync.Edge.Package?.Runtime, sync.Edge.Package?.Sha256, sync.Edge.Package?.Rejected?.Reason
+            }.Any(text => text?.Length > EdgeProtocol.MaxTextLength))
+        {
+            return $"Um dos textos passa de {EdgeProtocol.MaxTextLength} caracteres.";
+        }
+
         if (sync.Batches.Count > EdgeProtocol.MaxBatches || sync.Batches.Sum(batch => batch.Reads.Count) > EdgeProtocol.MaxReads)
         {
             return $"Envie no máximo {EdgeProtocol.MaxBatches} trechos e {EdgeProtocol.MaxReads} registros por vez.";
         }
 
         if (sync.Batches.Any(batch => batch.Id is not { Length: > 0 and <= MaxIdLength } || batch.Until < batch.From
-            || batch.Error?.Length > MaxTextLength))
+            || batch.Error?.Length > EdgeProtocol.MaxTextLength))
         {
             return "Há um trecho sem identificação ou com o fim antes do começo.";
         }

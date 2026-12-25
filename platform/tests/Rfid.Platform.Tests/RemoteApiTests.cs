@@ -3,12 +3,11 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.FileProviders;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Rfid.Platform.Edge;
+using Rfid.Platform.Edge.Guard;
+using Rfid.Platform.Edge.Versions;
 using Rfid.Platform.Readers.Edge;
 
 namespace Rfid.Platform.Tests;
@@ -32,8 +31,7 @@ public sealed class RemoteApiTests : IDisposable
     public void Dispose()
     {
         _factory.Dispose();
-        SqliteConnection.ClearAllPools();
-        Directory.Delete(_directory, recursive: true);
+        TemporaryFolder.Delete(_directory);
     }
 
     [Fact]
@@ -128,23 +126,90 @@ public sealed class RemoteApiTests : IDisposable
     }
 
     [Fact]
-    public async Task TwoEdgesCannotShareAFolder()
+    public async Task AVersionGoesFromTheUploadToTheReaderAndBack()
     {
-        Network network = new(_factory.Server.CreateHandler()) { Down = true };
-        using EdgeWorker edge = await StartEdgeAsync("rfe_x", network);
+        if (OperatingSystem.IsWindows())
+        {
+            return; // O pacote de mentira é um script de shell.
+        }
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => StartEdgeAsync("rfe_y", network));
-        await edge.StopAsync(CancellationToken.None);
+        await SendAsync(HttpMethod.Put, "/readers/portal", Simulated);
+        string key = await IssueKeyAsync();
+        byte[] package = TestPackage.Create("9.9.0", "exit 0");
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await UploadAsync([1, 2, 3])).Status);
+        (HttpStatusCode status, JsonElement release) = await UploadAsync(package);
+        string sha256 = release.GetProperty("sha256").GetString()!;
+        Assert.Equal((HttpStatusCode.OK, "9.9.0"), (status, release.GetProperty("version").GetString()));
+        Assert.Equal(HttpStatusCode.BadRequest, (await UploadAsync(TestPackage.Create("9.9.0", "exit 1"))).Status);
+
+        // Baixar exige a chave do leitor; a da API não serve, e a do leitor não envia pacotes.
+        using HttpClient stranger = _factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await stranger.GetAsync($"{EdgeProtocol.ReleasesPath}/{sha256}")).StatusCode);
+
+        await SendAsync(HttpMethod.Post, "/edge-releases/9.9.0/install", """{ "readers": ["simulado"] }""", HttpStatusCode.BadRequest);
+        await SendAsync(HttpMethod.Post, "/edge-releases/1.0.0/install", null, HttpStatusCode.NotFound);
+        await SendAsync(HttpMethod.Post, "/edge-releases/9.9.0/install", null);
+
+        FakeGuard guard = new();
+
+        using (EdgeWorker edge = await StartEdgeAsync(key, _factory.Server.CreateHandler(), guard))
+        {
+            await Eventually.AssertAsync(() => guard.Installed is not null, "versão baixada, conferida e pronta para trocar");
+            Assert.Equal((sha256, true), (guard.Installed!.Package.Sha256, guard.Installed.WasReading));
+            Assert.True(File.Exists(Path.Combine(VersionStore.FolderOf(Path.Combine(_directory, "edge", "versoes"), sha256), "rfid-edge")));
+            await SendAsync(HttpMethod.Delete, $"/edge-releases/9.9.0/{EdgePackage.CurrentRuntime}", null, HttpStatusCode.Conflict);
+            await edge.StopAsync(CancellationToken.None);
+        }
+
+        // O guardião liga a versão nova, que só confirma depois de ler e falar com a central.
+        guard = new FakeGuard(new Briefing { Home = "/", Package = sha256, OnTrial = true, WasReading = true });
+
+        using (EdgeWorker edge = await StartEdgeAsync(key, _factory.Server.CreateHandler(), guard))
+        {
+            await WaitForEdgeAsync(view => UpdateStateOf(view) == "testing", "versão em teste");
+            Assert.False(guard.Confirmed);
+            await Eventually.AssertAsync(() => guard.Confirmed, "versão confirmada");
+            await WaitForEdgeAsync(view => UpdateStateOf(view) == "done", "a central sabe que deu certo");
+            await edge.StopAsync(CancellationToken.None);
+        }
+
+        // Dias depois ela para de funcionar, e o guardião volta para a anterior.
+        long attempt = guard.Installed?.Package.Attempt ?? long.MaxValue;
+        guard = new FakeGuard(new Briefing { Home = "/", Rejected = new RejectedPackage(sha256, attempt, "o programa caiu (sinal 11)") });
+
+        using (EdgeWorker edge = await StartEdgeAsync(key, _factory.Server.CreateHandler(), guard))
+        {
+            await WaitForEdgeAsync(view => UpdateStateOf(view) == "failed", "a central sabe que voltou");
+            JsonElement update = (await GetAsync("/readers/portal")).GetProperty("edge").GetProperty("update");
+            Assert.Equal("o programa caiu (sinal 11)", update.GetProperty("error").GetString());
+            await SendAsync(HttpMethod.Delete, "/readers/portal/update", null, HttpStatusCode.NoContent);
+            await SendAsync(HttpMethod.Delete, $"/edge-releases/9.9.0/{EdgePackage.CurrentRuntime}", null, HttpStatusCode.NoContent);
+            await edge.StopAsync(CancellationToken.None);
+        }
     }
 
-    private async Task<EdgeWorker> StartEdgeAsync(string key, HttpMessageHandler network)
+    private static string UpdateStateOf(JsonElement edge)
+    {
+        return edge.TryGetProperty("update", out JsonElement update) ? update.GetProperty("state").GetString()! : "";
+    }
+
+    private async Task<(HttpStatusCode Status, JsonElement Body)> UploadAsync(byte[] package)
+    {
+        using ByteArrayContent content = new(package);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+        using HttpResponseMessage response = await _client.PostAsync("/api/v1/edge-releases", content);
+        return (response.StatusCode, await response.Content.ReadFromJsonAsync<JsonElement>());
+    }
+
+    private async Task<EdgeWorker> StartEdgeAsync(string key, HttpMessageHandler network, IGuardLink? guard = null)
     {
         IOptions<EdgeOptions> options = Options.Create(new EdgeOptions
         {
             CentralUrl = "http://localhost", Key = key, DataPath = Path.Combine(_directory, "edge")
         });
-        EdgeWorker worker = new(new SessionClock(TimeProvider.System), new CentralClient(options, network), options,
-            new EdgeEnvironment(), NullLoggerFactory.Instance);
+        EdgeWorker worker = new(new SessionClock(TimeProvider.System), new CentralClient(options, network), guard ?? new FakeGuard(), options,
+            new TestEnvironment(), NullLoggerFactory.Instance);
         await worker.StartAsync(CancellationToken.None);
         return worker;
     }
@@ -223,13 +288,5 @@ public sealed class RemoteApiTests : IDisposable
         {
             return Down ? throw new HttpRequestException("rede fora") : base.SendAsync(request, cancellationToken);
         }
-    }
-
-    private sealed class EdgeEnvironment : IHostEnvironment
-    {
-        public string EnvironmentName { get; set; } = "Test";
-        public string ApplicationName { get; set; } = "Test";
-        public string ContentRootPath { get; set; } = "/";
-        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
     }
 }

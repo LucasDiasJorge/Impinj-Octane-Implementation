@@ -29,14 +29,28 @@ internal sealed class Outbox
     private readonly SemaphoreSlim _signal = new(0, 1);
     private long _nextSegment = 1;
     private long _lostReads;
+    private volatile string? _error;
 
     public Outbox(string directory, ILogger<Outbox> logger)
     {
         _directory = directory;
         _logger = logger;
-        CreateDirectory(directory);
-        FindSegments();
+
+        try
+        {
+            SafeFile.CreateDirectory(directory);
+            FindSegments();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Um disco com defeito não pode impedir o leitor de ler.
+            _error = exception.Message;
+            _logger.LogError(exception, "Sem acesso a {Path}: as leituras ficam só em memória.", directory);
+        }
     }
+
+    /// <summary>Por que a última gravação falhou; nulo se o disco está bem.</summary>
+    public string? Error => _error;
 
     /// <summary>Teto do disco. Acima dele saem os trechos mais antigos.</summary>
     public long MaxBytes { get; set; } = 64L << 20;
@@ -73,10 +87,16 @@ internal sealed class Outbox
                 _batches.Add(batch);
             }
 
-            if (_signal.CurrentCount == 0)
-            {
-                _signal.Release();
-            }
+            WakeLocked();
+        }
+    }
+
+    /// <summary>Encerra a espera de <see cref="WaitAsync"/> mesmo sem nada novo na fila.</summary>
+    public void Wake()
+    {
+        lock (_gate)
+        {
+            WakeLocked();
         }
     }
 
@@ -97,14 +117,14 @@ internal sealed class Outbox
                 {
                     return new OutboxPage(Load(first.Value.Path), first.Value.Path);
                 }
-                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
                 {
                     _logger.LogError(exception, "Trecho guardado em {Path} está ilegível e foi descartado.", first.Value.Path);
                     Remove(first.Value, lost: true);
                 }
             }
 
-            return _batches.Count == 0 ? null : new OutboxPage(_batches.ToList(), null);
+            return _batches.Count == 0 ? null : new OutboxPage(FirstPage(), null);
         }
     }
 
@@ -135,18 +155,6 @@ internal sealed class Outbox
         }
     }
 
-    public static void CreateDirectory(string path)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(path);
-        }
-        else
-        {
-            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-    }
-
     /// <summary>Horas de silêncio cabem em um trecho só.</summary>
     private static EdgeBatch? ExtendSilence(EdgeBatch last, EdgeBatch next)
     {
@@ -158,51 +166,73 @@ internal sealed class Outbox
         return continues ? next with { From = last.From } : null;
     }
 
+    private void WakeLocked()
+    {
+        if (_signal.CurrentCount == 0)
+        {
+            _signal.Release();
+        }
+    }
+
     private void SaveLocked()
     {
-        if (_batches.Count == 0)
+        while (_batches.Count > 0)
         {
-            return;
+            List<EdgeBatch> page = FirstPage();
+
+            if (!TrySave(page))
+            {
+                if (_batches.Count >= MaxUnsaved)
+                {
+                    _lostReads += page.Sum(CountReads);
+                    _batches.RemoveRange(0, page.Count);
+                }
+
+                return;
+            }
+
+            _batches.RemoveRange(0, page.Count);
         }
 
-        int reads = _batches.Sum(CountReads);
+        DropExcess();
+    }
+
+    /// <summary>O começo da fila em memória que cabe em um envio. Com o disco falhando, a fila passa disso.</summary>
+    private List<EdgeBatch> FirstPage()
+    {
+        int reads = 0;
+        return _batches
+            .TakeWhile((batch, index) => index < EdgeProtocol.MaxBatches && (reads += batch.Reads.Count) <= EdgeProtocol.MaxReads)
+            .ToList();
+    }
+
+    private bool TrySave(List<EdgeBatch> page)
+    {
+        int reads = page.Sum(CountReads);
         string name = string.Create(CultureInfo.InvariantCulture,
-            $"{_nextSegment:D10}_{_batches[0].From.ToUnixTimeMilliseconds()}_{reads}{Extension}");
+            $"{_nextSegment:D10}_{page[0].From.ToUnixTimeMilliseconds()}_{reads}{Extension}");
         string path = Path.Combine(_directory, name);
-        string temporary = $"{path}.tmp";
 
         try
         {
-            using (FileStream file = new(temporary, FileMode.Create, FileAccess.Write))
+            SafeFile.CreateDirectory(_directory);
+            SafeFile.Write(path, file =>
             {
-                using (GZipStream gzip = new(file, CompressionLevel.Fastest, leaveOpen: true))
-                {
-                    JsonSerializer.Serialize(gzip, _batches, PlatformJson.Options);
-                }
-
-                file.Flush(flushToDisk: true);
-            }
-
-            // Só depois de completo ele ganha o nome definitivo: uma queda de energia não deixa meio arquivo.
-            File.Move(temporary, path);
+                using GZipStream gzip = new(file, CompressionLevel.Fastest, leaveOpen: true);
+                JsonSerializer.Serialize(gzip, page, PlatformJson.Options);
+            });
+            _segments.AddLast(new Segment(path, new FileInfo(path).Length, page[0].From, reads));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            _logger.LogError(exception, "Não foi possível guardar {Count} trechos em disco.", _batches.Count);
-
-            if (_batches.Count >= MaxUnsaved)
-            {
-                _lostReads += _batches.Take(EdgeProtocol.MaxBatches).Sum(CountReads);
-                _batches.RemoveRange(0, EdgeProtocol.MaxBatches);
-            }
-
-            return;
+            _error = exception.Message;
+            _logger.LogError(exception, "Não foi possível guardar {Count} trechos em disco.", page.Count);
+            return false;
         }
 
-        _segments.AddLast(new Segment(path, new FileInfo(path).Length, _batches[0].From, reads));
         _nextSegment++;
-        _batches.Clear();
-        DropExcess();
+        _error = null;
+        return true;
     }
 
     private void DropExcess()
@@ -264,7 +294,7 @@ internal sealed class Outbox
     {
         foreach (string leftover in Directory.EnumerateFiles(_directory, "*.tmp"))
         {
-            File.Delete(leftover);
+            SafeFile.TryDelete(leftover);
         }
 
         foreach (string path in Directory.EnumerateFiles(_directory, $"*{Extension}").Order(StringComparer.Ordinal))

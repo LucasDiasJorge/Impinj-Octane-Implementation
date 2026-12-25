@@ -94,17 +94,62 @@ curl -X PATCH https://rfid.suaempresa.com/api/v1/readers/portal-doca \
   -d '{ "antennas": [1, 2], "txPowerDbm": 27 }'
 ```
 
-`GET /readers/{id}` mostra `edge.configApplied`, que fica `true` quando o edge já está usando a configuração. Se o leitor não aceitar um valor, como uma potência acima do limite dele, ele aparece fora do ar com o motivo em `status.lastError`; envie outro valor e ele volta. O edge guarda a última configuração em disco: se ligar sem rede, lê com ela.
+Uma mudança que mexe com o leitor entra em teste (`edge.configTesting`). Se ele ficar lendo por 10 segundos, ela passa a valer (`edge.configApplied`). Se não voltar a ler em 1 minuto, por exemplo por uma potência acima do limite dele, o edge retoma a configuração anterior e conta o motivo (`edge.configRejected` e `edge.configError`). Para insistir na mesma, use **Tentar de novo** no painel ou `POST /readers/{id}/retry-config`.
 
-### Quando algo cai
+O teste só protege um leitor que estava lendo. Se ele já estava fora do ar, a configuração nova é aceita direto. A última que funcionou fica em disco: se o edge ligar sem rede, lê com ela.
 
-| O que cai | O que acontece |
-|-----------|----------------|
-| Rede ou central | O edge segue lendo e guarda até 64 MB. Quando volta, tudo é enviado na ordem e os eventos ganham a hora em que aconteceram. As saídas ficam congeladas até lá |
-| Leitor | O edge avisa a central, com o motivo, e segue tentando reconectar |
-| Edge | O período conta como queda no relatório Leitores. As tags presentes não ganham saída falsa |
+### Como ele se mantém de pé
 
-Se o espaço acabar, as leituras mais antigas se perdem, e o painel mostra quantas.
+O `rfid-edge` são dois processos do mesmo executável. O **guardião** é pequeno, não fala com o leitor nem com a rede, e só cuida do **programa**, que faz o trabalho. Ele nunca desiste: a cada falha seguida, arrisca menos.
+
+| O que acontece | O que o edge faz sozinho |
+|----------------|--------------------------|
+| O programa cai | Liga de novo em 1 segundo. Se repetir, espera 2, 4, 8 segundos, até 1 minuto |
+| O programa trava | Depois de 1 minuto sem dar sinal, é encerrado e ligado de novo |
+| Cai 5 vezes seguidas | **Modo seguro:** deixa o leitor parado e só fala com a central, para você mandar outra configuração ou versão. A cada 10 minutos tenta voltar ao normal |
+| Cai também no modo seguro | Volta à versão anterior do programa e, se preciso, à instalada à mão |
+| O leitor some | Segue tentando reconectar. Depois de 10 minutos, recomeça do zero |
+| A configuração nova não serve | Retoma a anterior em 1 minuto |
+| A versão nova não serve | Retoma a anterior em até 5 minutos |
+| A rede ou a central cai | Segue lendo e guarda até 64 MB. Na volta, tudo vai na ordem, com a hora em que aconteceu |
+| O disco enche ou estraga | Segue lendo com o que está na memória e avisa no painel |
+
+Em nenhum desses casos as tags presentes ganham saída falsa: o período conta como queda no relatório Leitores. Se o espaço para guardar leituras acabar, as mais antigas se perdem, e o painel mostra quantas. O cartão do leitor mostra quantas vezes ele foi religado e por quê.
+
+Só falta quem ligue o guardião junto com o aparelho. Em um Linux com systemd:
+
+```ini
+# /etc/systemd/system/rfid-edge.service
+[Unit]
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/rfid-edge/rfid-edge
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### Atualizar o programa à distância
+
+1. Gere o pacote com um número de versão novo. Ele sai em `platform/pacotes/`:
+
+```bash
+dotnet publish src/Rfid.Platform.Edge -c Release -r linux-arm64 -p:Version=1.1.0
+```
+
+2. Em **Configurações, Leitores, Versões do edge**, clique em **Enviar pacote**. Ele fica guardado na central, e nenhum leitor muda ainda.
+3. Clique em **Instalar** e escolha os leitores.
+
+O pacote tem cerca de 30 MB. Se houver um proxy na frente da central, libere envios desse tamanho; o nginx, por exemplo, aceita só 1 MB por padrão (`client_max_body_size`).
+
+A troca acontece em um leitor por vez. O edge baixa o pacote, confere e abre a versão nova só para ver se ela funciona naquele aparelho, tudo sem parar de ler. Depois troca, o que leva alguns segundos. A versão nova só fica se falar com a central e o leitor voltar a ler; se não, a anterior volta. Quando uma versão falha em um leitor, os que estavam na fila ficam como estavam até você decidir.
+
+Cada versão ocupa cerca de 80 MB no disco do aparelho. Durante a troca há até três além da instalada à mão, e o edge recusa a atualização se faltar espaço. Sem HTTPS ela também é recusada, porque o programa poderia ser trocado no caminho. Em uma rede isolada, ligue `Edge__AllowUpdatesOverHttp=true` no edge. Para nunca aceitar versões da central, use `Edge__AllowUpdates=false`.
 
 ### Onde o edge roda
 
@@ -116,8 +161,10 @@ Se o espaço acabar, as leituras mais antigas se perdem, e o painel mostra quant
 | Mini PC, Raspberry Pi ou servidor ao lado do leitor | `-r linux-x64`, `linux-arm64` ou `win-x64` | O mesmo programa, com o endereço do leitor no cadastro |
 
 ```bash
-dotnet publish src/Rfid.Platform.Edge -c Release -r linux-arm64 --self-contained -p:PublishSingleFile=true -o publicado-edge
+dotnet publish src/Rfid.Platform.Edge -c Release -r linux-arm64 -o publicado-edge
 ```
+
+Sai um executável só, com o .NET dentro. HTTPS e a atualização à distância usam o OpenSSL do aparelho; se ele não existir, o edge diz isso em vez de cair.
 
 Para instalar dentro do R700, o executável precisa ser empacotado com o Embedded Toolkit da Impinj, que não faz parte deste repositório.
 
@@ -125,6 +172,7 @@ Para instalar dentro do R700, o executável precisa ser empacotado com o Embedde
 
 - Cada leitor tem a própria chave. Ela só serve para enviar as leituras dele: não abre o painel nem a API. A central guarda apenas o hash.
 - Gerar outra chave, trocar para conexão direta ou remover o leitor cancela a anterior na hora.
+- Quem tem a chave de API da central pode instalar programas nos leitores remotos. Cuide dela como de uma senha de administrador.
 - Use HTTPS entre o edge e a central, com um proxy na frente dela. Em HTTP a chave passa aberta pela rede, e o edge avisa isso no log.
 
 ## O painel
@@ -287,6 +335,10 @@ A especificação OpenAPI fica em `/openapi/v1.json`. Com chave configurada, env
 | `GET /readers` | Situação de cada leitor |
 | `GET`, `PUT`, `PATCH`, `DELETE /readers/{id}` | Um leitor: configuração, situação e edge. `PATCH` muda só os campos enviados |
 | `POST`, `DELETE /readers/{id}/key` | Gera ou cancela a chave do edge |
+| `POST /readers/{id}/retry-config` | Tenta de novo a configuração que o leitor não aceitou |
+| `GET`, `POST /edge-releases`, `DELETE /edge-releases/{versão}/{aparelho}` | Versões do edge; o corpo do `POST` é o próprio zip |
+| `POST /edge-releases/{versão}/install` | Leva a versão aos leitores de `readers`, ou a todos, um por vez |
+| `DELETE /readers/{id}/update` | Cancela a troca de versão, ou esquece uma que falhou |
 | `GET /analytics?hours=24` | Movimento por hora, permanência por zona, fluxos |
 | `GET /tags`, `GET /tags/{epc}` | Tags presentes; tudo sobre uma tag |
 | `GET /events?after={cursor}` | Eventos em ordem, para quem prefere consultar a receber |
@@ -325,6 +377,8 @@ dotnet publish src/Rfid.Platform.Host -c Release -r linux-arm --self-contained t
 ## Limites conhecidos
 
 - A conexão com leitor físico ainda não foi testada em hardware. O simulador passa pelo mesmo caminho a partir da fila de leituras.
+- O guardião não é trocado pela atualização à distância, justamente por ser quem a desfaz. Uma versão nova dele exige instalar o programa à mão, assim como a passagem de um edge anterior a esta função.
+- O edge se recupera de falhas do programa, não do aparelho: fonte, disco queimado ou firmware travado ainda pedem alguém no local.
 - Os executáveis ARM do edge rodaram em emulador, com o simulador de leituras. Dentro de um leitor, ainda não. O da central só foi compilado.
 - Se faltar energia no edge enquanto a central está fora do ar, perde-se até cerca de 1 minuto de leituras, que ainda não tinha ido para o disco.
 - Se o edge ligar sem rede e com o relógio do aparelho errado, as leituras guardadas nesse período ficam com a hora errada. Configure NTP no leitor.

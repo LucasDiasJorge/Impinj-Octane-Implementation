@@ -78,6 +78,23 @@ public static class ReaderEndpoints
         readers.MapDelete("/{id}/key", Results<NoContent, NotFound> (string id, EdgeKeys keys) =>
                 keys.Revoke(id) ? TypedResults.NoContent() : TypedResults.NotFound())
             .WithSummary("Cancela a chave do edge");
+
+        readers.MapPost("/{id}/retry-config", Results<Accepted, NotFound, ProblemHttpResult> (string id, EdgeGateway edges, Lookup lookup) =>
+            {
+                if (lookup.NameOf(id) is not { } name)
+                {
+                    return TypedResults.NotFound();
+                }
+
+                return edges.RetryConfig(name)
+                    ? TypedResults.Accepted((string?)null)
+                    : TypedResults.Problem("O edge não largou a configuração atual.", statusCode: StatusCodes.Status409Conflict);
+            })
+            .WithSummary("Insiste na configuração que o edge largou para voltar à anterior");
+
+        readers.MapDelete("/{id}/update", Results<NoContent, NotFound> (string id, EdgeUpdates updates) =>
+                updates.Cancel(id) ? TypedResults.NoContent() : TypedResults.NotFound())
+            .WithSummary("Cancela a troca de versão pedida para o edge");
     }
 
     private static Results<Ok<ReaderDetail>, ValidationProblem> Answer(IReadOnlyList<OptionsError> errors, string id, Lookup lookup)

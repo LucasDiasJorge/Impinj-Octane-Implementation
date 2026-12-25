@@ -155,6 +155,26 @@ public sealed class SqliteDatabase
               created_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS edge_releases (
+              sha256 TEXT PRIMARY KEY,
+              version TEXT NOT NULL COLLATE NOCASE,
+              runtime TEXT NOT NULL,
+              bytes INTEGER NOT NULL,
+              unpacked_bytes INTEGER NOT NULL,
+              created_at INTEGER NOT NULL,
+              UNIQUE (version, runtime)
+            );
+
+            CREATE TABLE IF NOT EXISTS edge_updates (
+              reader TEXT PRIMARY KEY COLLATE NOCASE,
+              version TEXT NOT NULL,
+              attempt INTEGER NOT NULL,
+              state TEXT NOT NULL,
+              error TEXT,
+              requested_at INTEGER NOT NULL,
+              changed_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS read_hours (
               hour INTEGER NOT NULL,
               reader TEXT NOT NULL,

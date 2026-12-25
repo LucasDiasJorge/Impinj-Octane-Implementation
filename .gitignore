@@ -489,3 +489,5 @@ platform/src/Rfid.Platform.Host/data/
 platform/src/Rfid.Platform.Edge/data/
 # tem a chave do leitor
 rfid-edge.json
+# pacotes do edge gerados pelo dotnet publish
+platform/pacotes/

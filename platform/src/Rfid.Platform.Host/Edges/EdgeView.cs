@@ -1,3 +1,5 @@
+using Rfid.Platform.Readers.Edge;
+
 namespace Rfid.Platform.Host.Edges;
 
 public enum EdgeState
@@ -37,8 +39,21 @@ public sealed record EdgeView
     /// <summary>Configuração que o edge disse estar usando.</summary>
     public string? AppliedRevision { get; init; }
 
-    public bool ConfigApplied => AppliedRevision == Revision;
+    /// <summary>A configuração da central está em uso e provou que funciona.</summary>
+    public bool ConfigApplied => AppliedRevision == Revision && !ConfigTesting;
+
+    /// <summary>Está em uso, mas o leitor ainda não voltou a ler com ela.</summary>
+    public bool ConfigTesting { get; init; }
+
+    /// <summary>O edge tentou, o leitor não voltou a ler, e ele ficou com a anterior.</summary>
+    public bool ConfigRejected { get; init; }
+
     public string? ConfigError { get; init; }
+    public EdgeHealth? Health { get; init; }
+    public EdgePackageReport? Package { get; init; }
+
+    /// <summary>Versão pedida para este edge e em que ponto ela está.</summary>
+    public EdgeUpdateView? Update { get; init; }
 
     /// <summary>Leituras guardadas no disco do edge, esperando a rede.</summary>
     public long StoredBytes { get; init; }

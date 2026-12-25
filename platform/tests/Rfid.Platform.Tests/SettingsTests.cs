@@ -24,8 +24,7 @@ public sealed class SettingsTests : IDisposable
     public void Dispose()
     {
         _factory.Dispose();
-        SqliteConnection.ClearAllPools();
-        Directory.Delete(_directory, recursive: true);
+        TemporaryFolder.Delete(_directory);
     }
 
     [Fact]

@@ -26,16 +26,28 @@ internal enum SyncOutcome
     Refused
 }
 
-internal sealed record SyncResult(SyncOutcome Outcome, EdgeSyncReply? Reply = null, string? Error = null);
+internal sealed record SyncResult(SyncOutcome Outcome, CentralReply? Reply = null, string? Error = null);
+
+/// <param name="ConfigError">A central mandou uma configuração que este edge não entende.</param>
+internal sealed record CentralReply(
+    EdgeConfig? Config = null, bool RetryConfig = false, string? ConfigError = null, EdgeUpdateOffer? Update = null);
 
 internal interface ICentral
 {
     Task<SyncResult> SendAsync(EdgeSync sync, CancellationToken cancellationToken);
+
+    /// <summary>Baixa um pacote de versão.</summary>
+    Task DownloadAsync(string sha256, Stream destination, CancellationToken cancellationToken);
 }
 
 internal sealed class CentralClient : ICentral, IDisposable
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>O pacote pode demorar em rede lenta; o que não pode é parar de chegar.</summary>
+    private static readonly TimeSpan DownloadStall = TimeSpan.FromSeconds(30);
+
+    private const int CopyBufferBytes = 64 << 10;
 
     private readonly HttpClient _http;
 
@@ -54,7 +66,7 @@ internal sealed class CentralClient : ICentral, IDisposable
         // A barra no fim mantém um prefixo de caminho, como https://empresa.com/rfid.
         string central = options.Value.CentralUrl.TrimEnd('/') + "/";
 
-        _http = new HttpClient(handler) { BaseAddress = new Uri(central), Timeout = Timeout };
+        _http = new HttpClient(handler) { BaseAddress = new Uri(central), Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.Value.Key.Trim());
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"rfid-edge/{Version}");
     }
@@ -64,14 +76,17 @@ internal sealed class CentralClient : ICentral, IDisposable
 
     public async Task<SyncResult> SendAsync(EdgeSync sync, CancellationToken cancellationToken)
     {
+        using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(Timeout);
+
         try
         {
             using HttpRequestMessage request = new(HttpMethod.Post, EdgeProtocol.SyncPath.TrimStart('/')) { Content = Compress(sync) };
-            using HttpResponseMessage response = await _http.SendAsync(request, cancellationToken);
+            using HttpResponseMessage response = await _http.SendAsync(request, limit.Token);
 
             return response.StatusCode switch
             {
-                HttpStatusCode.OK => new SyncResult(SyncOutcome.Accepted, await ReadReplyAsync(response, cancellationToken)),
+                HttpStatusCode.OK => new SyncResult(SyncOutcome.Accepted, await ReadReplyAsync(response, limit.Token)),
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden =>
                     new SyncResult(SyncOutcome.Unauthorized, Error: "a central não aceitou a chave (Edge:Key)"),
                 HttpStatusCode.Conflict =>
@@ -89,6 +104,32 @@ internal sealed class CentralClient : ICentral, IDisposable
         {
             string error = exception is OperationCanceledException ? $"sem resposta em {Timeout.TotalSeconds:F0} s" : exception.Message;
             return new SyncResult(SyncOutcome.Unreachable, Error: error);
+        }
+    }
+
+    public async Task DownloadAsync(string sha256, Stream destination, CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(DownloadStall);
+
+        try
+        {
+            using HttpResponseMessage response = await _http.GetAsync(
+                $"{EdgeProtocol.ReleasesPath.TrimStart('/')}/{sha256}", HttpCompletionOption.ResponseHeadersRead, limit.Token);
+            response.EnsureSuccessStatusCode();
+
+            await using Stream body = await response.Content.ReadAsStreamAsync(limit.Token);
+            byte[] buffer = new byte[CopyBufferBytes];
+
+            while (await body.ReadAsync(buffer, limit.Token) is > 0 and int count)
+            {
+                await destination.WriteAsync(buffer.AsMemory(0, count), limit.Token);
+                limit.CancelAfter(DownloadStall);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new HttpRequestException($"o pacote parou de chegar por {DownloadStall.TotalSeconds:F0} s");
         }
     }
 
@@ -112,10 +153,36 @@ internal sealed class CentralClient : ICentral, IDisposable
         return content;
     }
 
-    private static async Task<EdgeSyncReply> ReadReplyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    /// <summary>
+    /// Lê cada parte por si. Uma central mais nova pode mandar algo que este edge não entende: isso
+    /// não pode travar a entrega das leituras nem impedir a atualização, que é o que resolveria.
+    /// </summary>
+    private static async Task<CentralReply> ReadReplyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         await using Stream body = await response.Content.ReadAsStreamAsync(cancellationToken);
-        return await JsonSerializer.DeserializeAsync<EdgeSyncReply>(body, PlatformJson.Options, cancellationToken)
-            ?? throw new JsonException("resposta vazia");
+        using JsonDocument reply = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken);
+        JsonElement root = reply.RootElement;
+
+        (EdgeConfig? config, string? configError) = Read<EdgeConfig>(root, "config");
+        (EdgeUpdateOffer? update, _) = Read<EdgeUpdateOffer>(root, "update");
+        bool retry = root.TryGetProperty("retryConfig", out JsonElement flag) && flag.ValueKind == JsonValueKind.True;
+        return new CentralReply(config, retry, configError, update);
+    }
+
+    private static (T? Value, string? Error) Read<T>(JsonElement reply, string name) where T : class
+    {
+        if (!reply.TryGetProperty(name, out JsonElement part) || part.ValueKind == JsonValueKind.Null)
+        {
+            return (null, null);
+        }
+
+        try
+        {
+            return (part.Deserialize<T>(PlatformJson.Options), null);
+        }
+        catch (JsonException exception)
+        {
+            return (null, $"este edge não entende o que a central mandou em {exception.Path ?? name}: atualize o edge");
+        }
     }
 }

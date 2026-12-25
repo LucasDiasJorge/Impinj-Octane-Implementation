@@ -471,3 +471,6 @@ legend { padding: 0; }
 .edge-card .row + p { margin-top: 8px; }
 .edge-card .ws-status { gap: 7px 20px; margin: 14px 0 0; font-variant-numeric: tabular-nums; }
 .edge-card .field-error { margin: 0; }
+.edge-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+/* O rótulo só para leitor de tela é absoluto: sem isto, ele escapa da rolagem da tabela e alarga a página. */
+.table-wrap { position: relative; }

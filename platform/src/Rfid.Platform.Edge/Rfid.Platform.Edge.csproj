@@ -6,6 +6,14 @@
     <AssemblyName>rfid-edge</AssemblyName>
     <!-- O leitor embarcado não traz ICU. -->
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Cada pacote enviado à central precisa de um número novo: dotnet publish -p:Version=1.1.0 -->
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+  <!-- No leitor não há .NET instalado: publicar para um sistema gera um arquivo só, com tudo dentro. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,5 +27,22 @@
   <ItemGroup>
     <ProjectReference Include="..\Rfid.Platform.Readers\Rfid.Platform.Readers.csproj" />
   </ItemGroup>
+
+  <!-- Pacote para a atualização à distância, no formato que EdgePackage confere. -->
+  <Target Name="PackEdge" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <EdgePackageFolder>$(MSBuildProjectDirectory)/$(IntermediateOutputPath)pacote/</EdgePackageFolder>
+      <EdgePackageFile>$(MSBuildProjectDirectory)/../../pacotes/rfid-edge-$(Version)-$(RuntimeIdentifier).zip</EdgePackageFile>
+      <EdgeProgram>$(AssemblyName)</EdgeProgram>
+      <EdgeProgram Condition="$(RuntimeIdentifier.StartsWith('win'))">$(AssemblyName).exe</EdgeProgram>
+    </PropertyGroup>
+    <RemoveDir Directories="$(EdgePackageFolder)" />
+    <Copy SourceFiles="$(PublishDir)$(EdgeProgram)" DestinationFolder="$(EdgePackageFolder)" />
+    <WriteLinesToFile File="$(EdgePackageFolder)rfid-edge.pacote.json" Overwrite="true"
+                      Lines="{ &quot;version&quot;: &quot;$(Version)&quot;, &quot;runtime&quot;: &quot;$(RuntimeIdentifier)&quot; }" />
+    <MakeDir Directories="$(MSBuildProjectDirectory)/../../pacotes" />
+    <ZipDirectory SourceDirectory="$(EdgePackageFolder)" DestinationFile="$(EdgePackageFile)" Overwrite="true" />
+    <Message Importance="high" Text="Pacote para a central: $([System.IO.Path]::GetFullPath('$(EdgePackageFile)'))" />
+  </Target>
 
 </Project>

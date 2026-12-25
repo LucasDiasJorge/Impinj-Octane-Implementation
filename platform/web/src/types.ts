@@ -161,12 +161,40 @@ export interface EdgeView {
   runtime?: string;
   startedAt?: string;
   configApplied: boolean;
+  /** Em uso, mas o leitor ainda não voltou a ler com ela. */
+  configTesting: boolean;
+  /** O leitor não voltou a ler com ela, e o edge ficou com a anterior. */
+  configRejected: boolean;
   configError?: string;
+  health?: { restarts: number; restartReason?: string; safeMode: boolean; storageError?: string };
+  package?: { runtime: string; sha256?: string };
+  update?: EdgeUpdate;
   storedBytes: number;
   storedSince?: string;
   rawReads: number;
   records: number;
   lostReads: number;
+}
+
+export type EdgeUpdateState = "queued" | "installing" | "testing" | "done" | "failed";
+
+/** Versão pedida para um edge e em que ponto ela está. */
+export interface EdgeUpdate {
+  version: string;
+  state: EdgeUpdateState;
+  error?: string;
+  changedAt: string;
+  /** De qual leitor depende para começar. */
+  waitingFor?: string;
+}
+
+/** Pacote do edge guardado na central, para um tipo de aparelho. */
+export interface EdgeRelease {
+  version: string;
+  runtime: string;
+  sha256: string;
+  bytes: number;
+  createdAt: string;
 }
 
 export interface AntennaHealth {

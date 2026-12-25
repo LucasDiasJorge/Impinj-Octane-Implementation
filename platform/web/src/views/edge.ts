@@ -17,7 +17,7 @@ export function edgeSummary(edge: EdgeView, now: string): string {
     case "noKey": return "Remoto, falta gerar a chave";
     case "waiting": return "Remoto, esperando o primeiro contato";
     case "lost": return `Remoto, sem contato ${ago(edge.lastContactAt ?? now, now)}`;
-    case "connected": return edge.storedSince ? `Remoto, enviando o que guardou desde ${dateTime(edge.storedSince)}` : "Remoto, em contato";
+    case "connected": return edge.health?.safeMode ? "Remoto, em modo seguro: não está lendo" : edge.storedSince ? `Remoto, enviando o que guardou desde ${dateTime(edge.storedSince)}` : "Remoto, em contato";
   }
 }
 
@@ -41,7 +41,7 @@ export function edgeStatus(edge: EdgeView | undefined, reader: ReaderStatus | un
         class: edge.state === "noKey" ? "btn btn-sm" : "btn btn-ghost btn-sm", "data-key": `key-${edge.readerId}`,
       })),
     h("p", { class: "small muted" }, explain(edge)),
-    known && h("dl", { class: "ws-status" }, ...facts(edge, reader, now).flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])))];
+    known && h("dl", { class: "ws-status" }, ...facts(edge, reader, now, refresh).flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])))];
 }
 
 function stateBadge(edge: EdgeView, now: string): HTMLElement {
@@ -49,7 +49,7 @@ function stateBadge(edge: EdgeView, now: string): HTMLElement {
     case "noKey": return badge("warn", "Falta a chave");
     case "waiting": return badge("idle", "Esperando o primeiro contato");
     case "lost": return badge("danger", `Sem contato ${ago(edge.lastContactAt ?? now, now)}`);
-    case "connected": return badge("ok", "Em contato");
+    case "connected": return edge.health?.safeMode ? badge("danger", "Modo seguro") : badge("ok", "Em contato");
   }
 }
 
@@ -58,13 +58,30 @@ function explain(edge: EdgeView): string {
     case "noKey": return "Gere a chave e ligue o rfid-edge no leitor com ela.";
     case "waiting": return `Ligue o rfid-edge com a chave que termina em ${edge.keyHint}.`;
     case "lost": return "O edge pode estar lendo e guardando. As leituras chegam, com a hora certa, quando a rede voltar.";
-    case "connected": return "O que você salva aqui chega ao leitor em poucos segundos.";
+    case "connected": return edge.health?.safeMode
+      ? "O edge caiu várias vezes seguidas e deixou o leitor de lado, mas continua ouvindo a central. Mude a configuração ou instale outra versão; sem isso, ele tenta de novo a cada 10 minutos."
+      : "O que você salva aqui chega ao leitor em poucos segundos. Se ele não voltar a ler, o edge fica com a configuração anterior.";
   }
 }
 
-function configuration(edge: EdgeView, reader: ReaderStatus | undefined, now: string): Child {
+function configuration(edge: EdgeView, reader: ReaderStatus | undefined, now: string, refresh: () => Promise<void>): Child {
+  if (edge.configRejected) {
+    return h("div", { class: "edge-note" },
+      h("span", { class: "field-error" }, `Não serviu, e o leitor segue com a anterior: ${edge.configError ?? "sem motivo informado"}.`),
+      button("Tentar de novo", () => void run(async () => {
+        await api.retryConfig(edge.readerId);
+        toast("O edge vai tentar no próximo contato.", { type: "ok" });
+        await refresh();
+      }), { class: "btn btn-ghost btn-sm", "data-key": `retry-${edge.readerId}` }));
+  }
   if (edge.configError) {
-    return h("span", { class: "field-error" }, `O edge não entendeu, e segue com a anterior: ${edge.configError}`);
+    return h("span", { class: "field-error" }, `O edge segue com a anterior: ${edge.configError}.`);
+  }
+  if (edge.health?.safeMode) {
+    return "Espera o fim do modo seguro";
+  }
+  if (edge.configTesting) {
+    return "Em teste, até o leitor voltar a ler";
   }
   if (!edge.configApplied) {
     return "A caminho";
@@ -78,14 +95,20 @@ function configuration(edge: EdgeView, reader: ReaderStatus | undefined, now: st
     : h("span", { class: "field-error" }, `Chegou, mas o leitor não está lendo: ${reader.lastError ?? "sem motivo informado"}`);
 }
 
-function facts(edge: EdgeView, reader: ReaderStatus | undefined, now: string): [string, Child][] {
+function facts(edge: EdgeView, reader: ReaderStatus | undefined, now: string, refresh: () => Promise<void>): [string, Child][] {
   const skew = reader?.clockSkewSeconds;
   const facts: [string, Child][] = [
-    ["Configuração", configuration(edge, reader, now)],
+    ["Configuração", configuration(edge, reader, now, refresh)],
     ["Guardado no edge", edge.storedSince ? `${bytes(edge.storedBytes)}, desde ${dateTime(edge.storedSince)}` : "Nada, tudo já chegou"],
     ["Rede poupada", edge.records === 0 ? "–" : `${plural(edge.rawReads, "leitura coube", "leituras couberam")} em ${plural(edge.records, "registro", "registros")}`],
   ];
 
+  if (edge.health && edge.health.restarts > 0) {
+    facts.push(["Religado sozinho", `${plural(edge.health.restarts, "vez", "vezes")}. Na última, ${edge.health.restartReason ?? "sem motivo informado"}`]);
+  }
+  if (edge.health?.storageError) {
+    facts.push(["Disco do aparelho", h("span", { class: "field-error" }, `Não grava: ${edge.health.storageError}. O leitor continua lendo, mas o que estiver só na memória se perde se faltar energia.`)]);
+  }
   if (edge.lostReads > 0) {
     facts.push(["Perdidas", `${plural(edge.lostReads, "leitura", "leituras")}, por falta de espaço no edge`]);
   }

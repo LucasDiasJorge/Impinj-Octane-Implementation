@@ -30,8 +30,9 @@ public sealed class EdgeGatewayTests : IDisposable
         _engine = new PlatformEngine(_store.Options, _time.GetUtcNow());
         _engine.RegisterReader(Reader, "edge", _time.GetUtcNow(), [1], remote: true);
         _events = new EventLog(_store.Store, new DeliverySignal(), _store.Live, NullLogger<EventLog>.Instance);
-        _gateway = new EdgeGateway(_engine, _events, new EdgeKeys(_store.Database, _time), _store.Live, _time,
-            NullLogger<EdgeGateway>.Instance);
+        _gateway = new EdgeGateway(_engine, _events, new EdgeKeys(_store.Database, _time),
+            new EdgeUpdates(_store.Database, new EdgeReleases(_store.Database, _time), _time, NullLogger<EdgeUpdates>.Instance),
+            _store.Live, _time, NullLogger<EdgeGateway>.Instance);
     }
 
     public void Dispose()

@@ -1,5 +1,5 @@
 import type {
-  Analytics, EventPage, IgnoreRule, Insight, Overview, RuleInput, RulePreview, RuleView, TagDetail, TagView,
+  Analytics, EdgeRelease, EdgeView, EventPage, IgnoreRule, Insight, Overview, RuleInput, RulePreview, RuleView, TagDetail, TagView,
 } from "./types.js";
 import type { ReportName, Reports } from "./report-types.js";
 import type { DeliveryInput, SectionInputs, SectionName, SettingsView, TestResult } from "./settings-types.js";
@@ -29,20 +29,21 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers["X-Api-Key"] = key;
   }
   if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
+    headers["Content-Type"] = body instanceof Blob ? "application/zip" : "application/json";
   }
 
   const response = await fetch(`/api/v1${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
   });
 
   if (!response.ok) {
     throw await readError(response);
   }
 
-  return (response.status === 204 ? undefined : await response.json()) as T;
+  const text = await response.text();
+  return (text === "" ? undefined : JSON.parse(text)) as T;
 }
 
 /** Extrai as mensagens do ProblemDetails do ASP.NET. */
@@ -98,6 +99,13 @@ export const api = {
   saveSection: <S extends SectionName>(section: S, input: SectionInputs[S]) => request<SettingsView>("PUT", `/settings/${section}`, input),
   resetSection: (section: SectionName) => request<SettingsView>("DELETE", `/settings/${section}`),
   issueKey: (readerId: string) => request<{ key: string }>("POST", `/readers/${encodeURIComponent(readerId)}/key`),
+  retryConfig: (readerId: string) => request<void>("POST", `/readers/${encodeURIComponent(readerId)}/retry-config`),
+  cancelUpdate: (readerId: string) => request<void>("DELETE", `/readers/${encodeURIComponent(readerId)}/update`),
+  releases: () => request<EdgeRelease[]>("GET", "/edge-releases"),
+  uploadRelease: (file: File) => request<EdgeRelease>("POST", "/edge-releases", file),
+  deleteRelease: (release: EdgeRelease) => request<void>("DELETE", `/edge-releases/${encodeURIComponent(release.version)}/${encodeURIComponent(release.runtime)}`),
+  installRelease: (version: string, readers: string[]) =>
+    request<EdgeView[]>("POST", `/edge-releases/${encodeURIComponent(version)}/install`, { readers }),
   testReader: (hostname: string) => request<TestResult>("POST", "/settings/readers/test", { hostname }),
   testDelivery: (input: DeliveryInput) => request<TestResult>("POST", "/settings/delivery/test", input),
 };

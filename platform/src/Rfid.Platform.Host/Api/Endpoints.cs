@@ -24,6 +24,7 @@ public static class Endpoints
 
         MapMonitoring(api);
         api.MapGroup("/readers").WithTags("Leitores").MapReaders();
+        api.MapGroup("/edge-releases").WithTags("Versões do edge").MapEdgeReleases();
         MapTags(api);
         MapRules(api.MapGroup("/rules").WithTags("Filtro de ignore"));
         MapInsights(api.MapGroup("/insights").WithTags("Insights"));

@@ -1,3 +1,4 @@
+using Impinj.Helpers;
 using Microsoft.Extensions.Logging;
 using Rfid.Platform.Core.Model;
 
@@ -27,6 +28,12 @@ public sealed class ReaderLoop
             ReaderSourceType.Simulator => new SimulatedReaderSource(id, options, time),
             _ => new OctaneReaderSource(id, options, time, loggerFactory.CreateLogger<OctaneReaderSource>())
         };
+    }
+
+    /// <summary>Falha se o SDK da Impinj não carrega neste sistema. Não abre conexão.</summary>
+    public static void CheckDependencies()
+    {
+        using ReaderSession session = new();
     }
 
     public async Task RunAsync(

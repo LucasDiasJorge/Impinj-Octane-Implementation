@@ -39,6 +39,8 @@ builder.Services.AddSingleton(services => new PlatformEngine(
     services.GetRequiredService<TimeProvider>().GetUtcNow()));
 builder.Services.AddSingleton<ReadQueue>();
 builder.Services.AddSingleton<EdgeKeys>();
+builder.Services.AddSingleton<EdgeReleases>();
+builder.Services.AddSingleton<EdgeUpdates>();
 builder.Services.AddSingleton<EdgeGateway>();
 builder.Services.AddSingleton<ReaderEndpoints.Lookup>();
 builder.Services.AddSingleton<EventLog>();
@@ -80,6 +82,7 @@ app.MapOpenApi();
 app.MapGet("/health", () => new { status = "ok" }).ExcludeFromDescription();
 app.MapPlatformApi();
 app.MapEdgeSync();
+app.MapEdgeDownloads();
 
 if (string.IsNullOrWhiteSpace(app.Services.GetRequiredService<IOptions<PlatformOptions>>().Value.Api.Key))
 {
