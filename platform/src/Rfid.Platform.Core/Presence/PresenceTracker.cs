@@ -27,6 +27,9 @@ public sealed class PresenceTracker
     private readonly HashSet<string> _offlineReaders = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> _onlineSince = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Até quando se sabe o que cada leitor remoto leu. Os outros usam a hora atual.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _clocks = new(StringComparer.OrdinalIgnoreCase);
+
     public PresenceTracker(PresenceOptions options, ZoneMap zones)
     {
         _options = options;
@@ -61,6 +64,31 @@ public sealed class PresenceTracker
         {
             _offlineReaders.Add(readerId);
         }
+    }
+
+    /// <summary>
+    /// Leva o relógio de um leitor remoto até <paramref name="until"/> e declara as saídas dele até ali.
+    /// Entre uma chamada e outra o silêncio das tags dele não conta: as leituras podem estar a caminho.
+    /// </summary>
+    public IReadOnlyList<TagTransition> AdvanceReader(string readerId, DateTimeOffset until)
+    {
+        if (!_clocks.TryGetValue(readerId, out DateTimeOffset clock) || until > clock)
+        {
+            _clocks[readerId] = until;
+        }
+
+        return Sweep(until, readerId);
+    }
+
+    public DateTimeOffset? ClockOf(string readerId)
+    {
+        return _clocks.TryGetValue(readerId, out DateTimeOffset clock) ? clock : null;
+    }
+
+    /// <summary>O leitor volta a usar a hora atual, por ter mudado de conexão.</summary>
+    public void ResetClock(string readerId)
+    {
+        _clocks.Remove(readerId);
     }
 
     /// <summary>
@@ -115,6 +143,7 @@ public sealed class PresenceTracker
 
         _offlineReaders.Remove(readerId);
         _onlineSince.Remove(readerId);
+        _clocks.Remove(readerId);
         return transitions;
     }
 
@@ -152,6 +181,12 @@ public sealed class PresenceTracker
 
             state = NewCandidate(read);
             _tags[read.Epc] = state;
+        }
+        else if (Seconds(state.LastSeen - read.ReceivedAt) > _options.ZoneStaleSeconds)
+        {
+            // Esperou a rede voltar enquanto outro leitor via a tag: não diz onde ela está agora.
+            state.ReadCount += read.Count;
+            return transitions;
         }
         else if (!state.Confirmed && Seconds(read.ReceivedAt - state.FirstSeen) > _options.ConfirmWindowSeconds)
         {
@@ -191,33 +226,15 @@ public sealed class PresenceTracker
     /// <summary>Declara saídas e descarta fantasmas. Deve ser chamado periodicamente.</summary>
     public IReadOnlyList<TagTransition> Sweep(DateTimeOffset now)
     {
-        List<TagTransition> transitions = [];
-
-        foreach (TagState state in _tags.Values.ToList())
-        {
-            if (!state.Confirmed)
-            {
-                if (Seconds(now - state.LastSeen) > _options.ConfirmWindowSeconds)
-                {
-                    _tags.Remove(state.Epc);
-                    transitions.Add(Ghost(state));
-                }
-            }
-            else if (HasTimedOut(state, now))
-            {
-                transitions.Add(Depart(state, "timeout"));
-            }
-        }
-
         foreach (string epc in _departures
-            .Where(entry => Seconds(now - entry.Value.At) > _options.TransitWindowSeconds)
+            .Where(entry => Seconds(Elapsed(entry.Value.ReaderId, now) - entry.Value.At) > _options.TransitWindowSeconds)
             .Select(entry => entry.Key)
             .ToList())
         {
             _departures.Remove(epc);
         }
 
-        return transitions;
+        return Sweep(now, onlyReader: null);
     }
 
     /// <summary>Remove tags que passaram a ser ignoradas, fechando a presença de quem já tinha entrado.</summary>
@@ -242,6 +259,39 @@ public sealed class PresenceTracker
         }
 
         return transitions;
+    }
+
+    private List<TagTransition> Sweep(DateTimeOffset now, string? onlyReader)
+    {
+        List<TagTransition> transitions = [];
+
+        foreach (TagState state in _tags.Values
+            .Where(state => onlyReader is null || string.Equals(state.ReaderId, onlyReader, StringComparison.OrdinalIgnoreCase))
+            .ToList())
+        {
+            DateTimeOffset until = Elapsed(state.ReaderId, now);
+
+            if (!state.Confirmed)
+            {
+                if (Seconds(until - state.LastSeen) > _options.ConfirmWindowSeconds)
+                {
+                    _tags.Remove(state.Epc);
+                    transitions.Add(Ghost(state));
+                }
+            }
+            else if (HasTimedOut(state, until))
+            {
+                transitions.Add(Depart(state, "timeout"));
+            }
+        }
+
+        return transitions;
+    }
+
+    /// <summary>A hora atual, ou até onde se conhece um leitor remoto.</summary>
+    private DateTimeOffset Elapsed(string readerId, DateTimeOffset now)
+    {
+        return _clocks.TryGetValue(readerId, out DateTimeOffset clock) && clock < now ? clock : now;
     }
 
     private TagState NewCandidate(TagRead read)
@@ -273,7 +323,7 @@ public sealed class PresenceTracker
             LearnInterval(state, interval);
         }
 
-        state.ReadCount++;
+        state.ReadCount += read.Count;
         state.LastSeen = now;
         state.ReaderId = read.ReaderId;
         state.Antenna = read.Antenna;
@@ -348,8 +398,10 @@ public sealed class PresenceTracker
         string? previousZone = null;
         bool flapped = false;
 
-        if (_departures.Remove(state.Epc, out RecentDeparture? departure))
+        // Uma leitura atrasada pode ser anterior à saída conhecida; aí não é um retorno.
+        if (_departures.TryGetValue(state.Epc, out RecentDeparture? departure) && departure.At <= state.EnteredAt)
         {
+            _departures.Remove(state.Epc);
             previousZone = departure.Zone;
             state.TimeoutFactor = departure.TimeoutFactor;
 
@@ -393,7 +445,7 @@ public sealed class PresenceTracker
             return null;
         }
 
-        state.PendingReads = state.PendingZone == strongest ? state.PendingReads + 1 : 1;
+        state.PendingReads = read.Count + (state.PendingZone == strongest ? state.PendingReads : 0);
         state.PendingZone = strongest;
 
         if (state.PendingReads < _options.ZoneConfirmReads)
@@ -463,7 +515,7 @@ public sealed class PresenceTracker
     private TagTransition Depart(TagState state, string reason)
     {
         _tags.Remove(state.Epc);
-        _departures[state.Epc] = new RecentDeparture(state.LastSeen, state.Zone, state.TimeoutFactor);
+        _departures[state.Epc] = new RecentDeparture(state.LastSeen, state.Zone, state.TimeoutFactor, state.ReaderId);
 
         double dwell = Seconds(state.LastSeen - state.ZoneSince);
         return new TagTransition(
@@ -531,7 +583,7 @@ public sealed class PresenceTracker
         return span.TotalSeconds;
     }
 
-    private sealed record RecentDeparture(DateTimeOffset At, string Zone, double TimeoutFactor);
+    private sealed record RecentDeparture(DateTimeOffset At, string Zone, double TimeoutFactor, string ReaderId);
 
     private sealed class ZoneSignal
     {

@@ -6,6 +6,7 @@ using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
+using Rfid.Platform.Host.Edges;
 using Rfid.Platform.Host.Pipeline;
 using Rfid.Platform.Host.Storage;
 
@@ -22,6 +23,7 @@ public static class Endpoints
         RouteGroupBuilder api = app.MapGroup("/api/v1");
 
         MapMonitoring(api);
+        api.MapGroup("/readers").WithTags("Leitores").MapReaders();
         MapTags(api);
         MapRules(api.MapGroup("/rules").WithTags("Filtro de ignore"));
         MapInsights(api.MapGroup("/insights").WithTags("Insights"));
@@ -34,9 +36,6 @@ public static class Endpoints
     {
         api.MapGet("/overview", GetOverview)
             .WithTags("Monitoramento").WithSummary("Tudo que o painel mostra em uma chamada");
-
-        api.MapGet("/readers", (PlatformEngine engine) => engine.GetReaders())
-            .WithTags("Monitoramento").WithSummary("Situação de cada leitor");
 
         api.MapGet("/analytics", (AnalyticsService analytics, int hours = 24) =>
                 analytics.Build(Math.Clamp(hours, 1, MaxAnalyticsHours)))
@@ -161,6 +160,7 @@ public static class Endpoints
         PlatformEngine engine,
         PlatformStore store,
         ReadQueue queue,
+        EdgeGateway edges,
         DeliveryMonitor delivery,
         TimeProvider time,
         LiveOptions options)
@@ -176,6 +176,7 @@ public static class Endpoints
             EventsLast24Hours = store.CountByType(now.AddHours(-24)),
             Traffic = engine.GetTraffic(now),
             Readers = engine.GetReaders(),
+            Edges = edges.List(),
             Antennas = engine.GetAntennas(now),
             Delivery = delivery.Status
         };

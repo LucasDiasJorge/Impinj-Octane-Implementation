@@ -1,8 +1,8 @@
 import { confirmDialog, toast } from "../../../sinapse/sinapse.js";
 import { api } from "../../api.js";
 import { button, empty, h, panel, run } from "../../dom.js";
-import { check, field, numberInput, select, textInput } from "../../fields.js";
-import type { ReaderOptions } from "../../settings-types.js";
+import { check, field, numberInput, options as choices, select, textInput } from "../../fields.js";
+import type { EdgeTuning, ReaderOptions } from "../../settings-types.js";
 import { missingNumbers, type SectionContext, type SectionForm } from "./section.js";
 
 const PORTS = [1, 2, 3, 4];
@@ -10,7 +10,10 @@ const MAX_PORT = 64;
 
 interface ReaderDraft {
   id: string;
-  options: Omit<ReaderOptions, "txPowerDbm"> & { txPowerDbm: number | undefined };
+  options: Omit<ReaderOptions, "txPowerDbm" | "edge"> & {
+    txPowerDbm: number | undefined;
+    edge: { [name in keyof EdgeTuning]: number | undefined };
+  };
   /** Portas que aparecem para marcar; crescem com "Mais antenas". */
   ports: number;
 }
@@ -29,8 +32,12 @@ export const readersForm: SectionForm<"readers", Draft> = {
   toDraft: view => Object.entries(view.readers).map(([id, options]) => toDraft(id, options)),
   toInput: draft => Object.fromEntries(draft.map(({ id, options }) => [id.trim(), options as ReaderOptions])),
   check: draft => {
-    const errors = missingNumbers(draft.filter(reader => reader.options.type === "octane")
-      .map(reader => [`Readers:${reader.id.trim()}:TxPowerDbm`, reader.options.txPowerDbm]));
+    const errors = missingNumbers([
+      ...draft.filter(reader => reader.options.type === "octane")
+        .map((reader): [string, number | undefined] => [`Readers:${reader.id.trim()}:TxPowerDbm`, reader.options.txPowerDbm]),
+      ...draft.filter(reader => reader.options.connection === "edge").flatMap(reader => Object.entries(reader.options.edge)
+        .map(([name, value]): [string, number | undefined] => [`Readers:${reader.id.trim()}:Edge:${name}`, value])),
+    ]);
     const seen = new Set<string>();
     for (const { id, options } of draft) {
       const key = id.trim().toLowerCase();
@@ -75,6 +82,7 @@ function readerPanel(reader: ReaderDraft, context: SectionContext<Draft>): HTMLE
   const { touch, redraw, error } = context;
   const path = (name = "") => `Readers:${reader.id.trim()}${name && `:${name}`}`;
   const key = context.draft.indexOf(reader);
+  const remote = options.connection === "edge";
 
   const removeReader = async () => {
     const confirmed = await confirmDialog("As tags presentes nele saem com o motivo “leitor removido”. O histórico continua. Só vale depois de Salvar.",
@@ -90,13 +98,23 @@ function readerPanel(reader: ReaderDraft, context: SectionContext<Draft>): HTMLE
     button("Remover", () => void run(removeReader), { class: "btn btn-ghost btn-danger btn-sm", "data-key": `remove-${key}` }),
   ],
     h("div", { class: "field-grid" },
-      field({ label: "Nome", path: path(), error: error(path()), hint: "Aparece nos eventos e nas zonas. Se mudar, refaça as zonas dele." },
+      field({
+        label: "Nome", path: path(), error: error(path()),
+        hint: remote ? "Aparece nos eventos e nas zonas. Se mudar, refaça as zonas e gere outra chave." : "Aparece nos eventos e nas zonas. Se mudar, refaça as zonas dele.",
+      },
         textInput(reader.id, value => { reader.id = value; touch(); }, { maxlength: 64 })),
       options.type === "octane" && field({
-        label: "Endereço", path: path("Hostname"), error: error(path("Hostname")), hint: "IP ou nome na rede, como speedwayr-10-25-32.local.",
-      }, hostname(reader, touch))),
+        label: "Endereço", path: path("Hostname"), error: error(path("Hostname")), optional: remote,
+        hint: remote ? "Vazio quando o edge roda dentro do leitor. Se ele roda ao lado, o IP do leitor visto de lá." : "IP ou nome na rede, como speedwayr-10-25-32.local.",
+      }, remote ? textInput(options.hostname, value => { options.hostname = value.trim(); touch(); }) : hostname(reader, touch))),
+    choices("Quem lê", options.connection, [
+      { value: "direct", label: "Direto", hint: "A plataforma se conecta ao leitor pela rede." },
+      { value: "edge", label: "Remoto (edge)", hint: "Um programa no leitor lê, filtra, guarda se a rede cair e envia para cá." },
+    ], value => { options.connection = value; redraw(); }),
+    remote && h("div", { class: "edge-slot", "data-edge": reader.id }),
     antennas(reader, context, path("Antennas"), key),
-    options.type === "octane" ? hardware(reader, context, path, key) : simulator(reader, context, path));
+    options.type === "octane" ? hardware(reader, context, path, key) : simulator(reader, context, path),
+    remote && edgeTuning(reader, context, path, key));
 }
 
 /** Só confere a porta do leitor; não abre sessão nem derruba quem estiver conectado. */
@@ -189,3 +207,16 @@ function simulator({ options }: ReaderDraft, { touch, error }: SectionContext<Dr
     number("ghostsPerMinute", "Relances por minuto", "Tags distantes, lidas uma vez só."));
 }
 
+function edgeTuning({ options }: ReaderDraft, { touch, error }: SectionContext<Draft>, path: (name: string) => string, key: number): HTMLElement {
+  const number = (name: keyof EdgeTuning, label: string, unit: string, hint: string) => {
+    const full = path(`Edge:${name}`);
+    return field({ label, hint, path: full, error: error(full) }, numberInput(options.edge[name], value => { options.edge[name] = value; touch(); }, unit, { min: 0 }));
+  };
+  const failed = Object.keys(options.edge).some(name => error(path(`Edge:${name}`)) !== undefined);
+
+  return h("details", { class: "more", open: failed }, h("summary", { "data-key": `edge-${key}` }, "Ajustes do edge"),
+    h("div", { class: "field-grid" },
+      number("windowSeconds", "Juntar leituras por", "s", "Leituras repetidas da mesma tag viram um registro só. Mais tempo gasta menos rede."),
+      number("ignoredWindowSeconds", "Juntar ignoradas por", "s", "As ignoradas pelo filtro vão resumidas, só para os relatórios."),
+      number("bufferMegabytes", "Guardar até", "MB", "Espaço no edge para quando a rede cair. Se encher, as mais antigas se perdem.")));
+}

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Impinj.OctaneSdk;
 using Rfid.Platform.Core;
@@ -9,9 +10,11 @@ using Rfid.Platform.Core.Model;
 using Rfid.Platform.Core.Presence;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
+using Rfid.Platform.Host.Edges;
 using Rfid.Platform.Host.Pipeline;
 using Rfid.Platform.Host.Readers;
 using Rfid.Platform.Host.Storage;
+using Rfid.Platform.Readers;
 
 namespace Rfid.Platform.Host.Settings;
 
@@ -33,6 +36,7 @@ public sealed class SettingsService
     private readonly PlatformEngine _engine;
     private readonly EventLog _events;
     private readonly ReaderSupervisor _readers;
+    private readonly EdgeGateway _edges;
     private readonly DeliverySignal _delivery;
     private readonly SqliteDatabase _database;
     private readonly IHostEnvironment _environment;
@@ -46,6 +50,7 @@ public sealed class SettingsService
         PlatformEngine engine,
         EventLog events,
         ReaderSupervisor readers,
+        EdgeGateway edges,
         DeliverySignal delivery,
         SqliteDatabase database,
         IHostEnvironment environment,
@@ -57,6 +62,7 @@ public sealed class SettingsService
         _engine = engine;
         _events = events;
         _readers = readers;
+        _edges = edges;
         _delivery = delivery;
         _database = database;
         _environment = environment;
@@ -123,8 +129,45 @@ public sealed class SettingsService
                 document = resolved;
             }
 
-            StoredSection stored = new(section, JsonSerializer.Serialize(document, PlatformJson.Options), _time.GetUtcNow());
-            return Apply(stored, remove: null);
+            return Apply(ToSection(section, document), remove: null);
+        }
+    }
+
+    /// <summary>Cadastra ou altera um leitor só, sem mexer nos outros.</summary>
+    /// <param name="merge">Verdadeiro muda apenas os campos enviados (JSON Merge Patch, RFC 7396).</param>
+    public IReadOnlyList<OptionsError> SaveReader(string readerId, JsonElement body, bool merge)
+    {
+        lock (_gate)
+        {
+            Dictionary<string, ReaderOptions> readers = new(_live.Current.Readers, StringComparer.OrdinalIgnoreCase);
+            JsonNode? document = JsonSerializer.SerializeToNode(body);
+
+            if (merge)
+            {
+                document = MergePatch(JsonSerializer.SerializeToNode(readers[readerId], PlatformJson.Options), document);
+            }
+
+            try
+            {
+                readers[readerId] = document.Deserialize<ReaderOptions>(StrictJson) ?? throw new JsonException();
+            }
+            catch (JsonException exception)
+            {
+                string field = exception.Path?.TrimStart('$', '.') is { Length: > 0 } path ? $"Readers:{readerId}:{path}" : $"Readers:{readerId}";
+                return [new OptionsError(field, "O valor não tem o formato esperado, ou o campo não existe.")];
+            }
+
+            return Apply(ToSection(SettingsSections.Readers, readers), remove: null);
+        }
+    }
+
+    public IReadOnlyList<OptionsError> DeleteReader(string readerId)
+    {
+        lock (_gate)
+        {
+            Dictionary<string, ReaderOptions> readers = new(_live.Current.Readers, StringComparer.OrdinalIgnoreCase);
+            readers.Remove(readerId);
+            return Apply(ToSection(SettingsSections.Readers, readers), remove: null);
         }
     }
 
@@ -160,6 +203,35 @@ public sealed class SettingsService
 
             return (options.Delivery, found);
         }
+    }
+
+    private StoredSection ToSection(string section, object document)
+    {
+        return new StoredSection(section, JsonSerializer.Serialize(document, PlatformJson.Options), _time.GetUtcNow());
+    }
+
+    private static JsonNode? MergePatch(JsonNode? target, JsonNode? patch)
+    {
+        if (patch is not JsonObject changes)
+        {
+            return patch?.DeepClone();
+        }
+
+        JsonObject result = target as JsonObject ?? [];
+
+        foreach ((string name, JsonNode? value) in changes)
+        {
+            if (value is null)
+            {
+                result.Remove(name);
+            }
+            else
+            {
+                result[name] = MergePatch(result[name], value);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>O desserializador aceita nulo dentro de listas mesmo quando o tipo não aceita.</summary>
@@ -216,6 +288,7 @@ public sealed class SettingsService
         _live.Replace(options);
         _events.Publish(_engine.Reconfigure(options, _time.GetUtcNow()));
         _readers.Apply(options.Readers);
+        _edges.Reconcile(options.Readers);
         _delivery.Restart();
         _logger.LogInformation("Configuração '{Section}' {Action} pelo painel.", changed, save is null ? "voltou ao arquivo" : "alterada");
         return [];

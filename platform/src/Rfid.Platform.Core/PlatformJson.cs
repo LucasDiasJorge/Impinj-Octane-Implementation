@@ -3,9 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Unicode;
 
-namespace Rfid.Platform.Host.Configuration;
+namespace Rfid.Platform.Core;
 
-/// <summary>Um único formato JSON para API, banco e entrega.</summary>
+/// <summary>Um único formato JSON para API, banco, entrega e edges.</summary>
 public static class PlatformJson
 {
     public static readonly JsonSerializerOptions Options = Configure(new JsonSerializerOptions(JsonSerializerDefaults.Web));

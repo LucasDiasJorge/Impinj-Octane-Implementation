@@ -38,7 +38,7 @@ internal sealed class TagLedger
         }
 
         entry.Zone = zone;
-        entry.LastSeen = at;
+        entry.Touch(at);
 
         if (flapped)
         {
@@ -55,7 +55,7 @@ internal sealed class TagLedger
         }
 
         entry.LastRead = read;
-        entry.LastSeen = read.ReceivedAt;
+        entry.Touch(read.ReceivedAt);
 
         if (TidDecoder.IsSerialized(read.Tid) && entry.Tids.Count < MaxTidsPerTag)
         {
@@ -95,8 +95,14 @@ internal sealed class LedgerEntry
 {
     public required TagIdentity Identity { get; init; }
     public string Zone { get; set; } = string.Empty;
-    public DateTimeOffset LastSeen { get; set; }
+    public DateTimeOffset LastSeen { get; private set; }
     public TagRead? LastRead { get; set; }
     public HashSet<string> Tids { get; } = new(StringComparer.Ordinal);
     public Queue<DateTimeOffset> Flaps { get; } = new();
+
+    /// <summary>Uma leitura atrasada não faz a tag parecer mais antiga do que é.</summary>
+    public void Touch(DateTimeOffset at)
+    {
+        LastSeen = at > LastSeen ? at : LastSeen;
+    }
 }

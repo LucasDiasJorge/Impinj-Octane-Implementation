@@ -1,6 +1,6 @@
 using Impinj.OctaneSdk;
 using Rfid.Platform.Core.Model;
-using Rfid.Platform.Host.Readers;
+using Rfid.Platform.Readers;
 
 namespace Rfid.Platform.Tests;
 

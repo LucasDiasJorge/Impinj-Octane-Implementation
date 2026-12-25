@@ -17,8 +17,16 @@ export interface SimulatorOptions {
   failAfterSeconds: number;
 }
 
+/** Quanto o edge junta e guarda antes de enviar. */
+export interface EdgeTuning {
+  windowSeconds: number;
+  ignoredWindowSeconds: number;
+  bufferMegabytes: number;
+}
+
 export interface ReaderOptions {
   type: "octane" | "simulator";
+  connection: "direct" | "edge";
   hostname: string;
   antennas: number[];
   txPowerDbm: number;
@@ -27,6 +35,7 @@ export interface ReaderOptions {
   searchMode: string;
   session: number;
   fastId: boolean;
+  edge: EdgeTuning;
   simulator: SimulatorOptions;
 }
 

@@ -1,7 +1,9 @@
+using Rfid.Platform.Core;
 using Rfid.Platform.Core.Filtering;
 using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Presence;
 using Rfid.Platform.Host.Configuration;
+using Rfid.Platform.Readers;
 
 namespace Rfid.Platform.Host.Settings;
 

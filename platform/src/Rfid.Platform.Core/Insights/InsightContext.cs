@@ -14,6 +14,10 @@ public sealed record ReaderStatus
 {
     public required string Id { get; init; }
     public required string Source { get; init; }
+
+    /// <summary>Lido por um edge, que envia as leituras pela rede.</summary>
+    public bool Remote { get; init; }
+
     public ReaderState State { get; init; } = ReaderState.Connecting;
     public DateTimeOffset Since { get; init; }
     public DateTimeOffset? LastReadAt { get; init; }

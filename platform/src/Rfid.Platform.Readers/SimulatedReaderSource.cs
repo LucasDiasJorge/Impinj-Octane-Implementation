@@ -1,7 +1,6 @@
 using Rfid.Platform.Core.Model;
-using Rfid.Platform.Host.Configuration;
 
-namespace Rfid.Platform.Host.Readers;
+namespace Rfid.Platform.Readers;
 
 /// <summary>
 /// Leitor simulado para demonstração e desenvolvimento sem hardware. Reproduz as situações

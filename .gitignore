@@ -486,3 +486,6 @@ $RECYCLE.BIN/
 # Plataforma: front-end compilado e banco local
 platform/src/Rfid.Platform.Host/wwwroot/
 platform/src/Rfid.Platform.Host/data/
+platform/src/Rfid.Platform.Edge/data/
+# tem a chave do leitor
+rfid-edge.json

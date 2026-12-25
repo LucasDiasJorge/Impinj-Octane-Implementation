@@ -2,7 +2,7 @@ using Impinj.OctaneSdk;
 using Rfid.Platform.Core.Epc;
 using Rfid.Platform.Core.Model;
 
-namespace Rfid.Platform.Host.Readers;
+namespace Rfid.Platform.Readers;
 
 internal static class OctaneTagMapper
 {

@@ -27,8 +27,12 @@ internal sealed class AntennaMonitor
 
     public void Record(TagRead read, bool ignored)
     {
-        _traffic.Add(read.ReceivedAt, ignored, read.RssiDbm);
-        LastReadAt = read.ReceivedAt;
+        _traffic.Add(read, ignored);
+
+        if (read.ReceivedAt > LastReadAt)
+        {
+            LastReadAt = read.ReceivedAt;
+        }
     }
 
     public void RecordOutcome(bool ghost, double? rssi)

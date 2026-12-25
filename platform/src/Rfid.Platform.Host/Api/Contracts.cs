@@ -2,6 +2,7 @@ using Rfid.Platform.Core;
 using Rfid.Platform.Core.Filtering;
 using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Model;
+using Rfid.Platform.Host.Edges;
 
 namespace Rfid.Platform.Host.Api;
 
@@ -44,6 +45,10 @@ public sealed record Overview
     public required IReadOnlyDictionary<string, int> EventsLast24Hours { get; init; }
     public required TrafficSeries Traffic { get; init; }
     public required IReadOnlyList<ReaderStatus> Readers { get; init; }
+
+    /// <summary>Um por leitor remoto.</summary>
+    public required IReadOnlyList<EdgeView> Edges { get; init; }
+
     public required IReadOnlyList<AntennaHealth> Antennas { get; init; }
     public required DeliveryStatus Delivery { get; init; }
 }

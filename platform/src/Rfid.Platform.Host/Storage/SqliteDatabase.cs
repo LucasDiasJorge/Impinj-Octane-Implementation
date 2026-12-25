@@ -148,6 +148,13 @@ public sealed class SqliteDatabase
               updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS edge_keys (
+              reader TEXT PRIMARY KEY COLLATE NOCASE,
+              hash TEXT NOT NULL UNIQUE,
+              hint TEXT NOT NULL,
+              created_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS read_hours (
               hour INTEGER NOT NULL,
               reader TEXT NOT NULL,

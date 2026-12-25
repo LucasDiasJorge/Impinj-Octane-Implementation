@@ -2,20 +2,18 @@ using Rfid.Platform.Core;
 using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Pipeline;
+using Rfid.Platform.Readers;
 
 namespace Rfid.Platform.Host.Readers;
 
 /// <summary>
-/// Mantém cada leitor conectado, reconectando com espera crescente. A queda de um não afeta os
-/// outros, e trocar a configuração só reinicia os leitores que mudaram.
+/// Cuida de cada leitor em separado: a queda de um não afeta os outros, e trocar a configuração só
+/// reinicia os que mudaram. Os remotos ficam por conta do edge; aqui eles só são registrados.
 /// </summary>
 public sealed class ReaderSupervisor : IHostedService
 {
-    private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(60);
-
-    /// <summary>Conexão que durou isso é saudável: a próxima queda recomeça da espera inicial.</summary>
-    private static readonly TimeSpan HealthyAfter = TimeSpan.FromMinutes(1);
+    /// <summary>Um leitor remoto não reinicia aqui quando a configuração dele muda.</summary>
+    private const string RemoteFingerprint = "edge";
 
     private readonly LiveOptions _live;
     private readonly PlatformEngine _engine;
@@ -106,11 +104,17 @@ public sealed class ReaderSupervisor : IHostedService
 
             foreach ((string id, ReaderOptions options) in readers)
             {
-                string fingerprint = PlatformJson.Serialize(options);
+                bool remote = options.Connection == ReaderConnection.Edge;
+                string fingerprint = remote ? RemoteFingerprint : PlatformJson.Serialize(options);
                 Supervision? current = _supervised.GetValueOrDefault(id);
 
                 if (current?.Fingerprint == fingerprint)
                 {
+                    if (remote)
+                    {
+                        _engine.UpdateReader(id, Describe(options), options.EnabledAntennas);
+                    }
+
                     continue;
                 }
 
@@ -141,77 +145,25 @@ public sealed class ReaderSupervisor : IHostedService
         }
 
         Disconnect(id, "configuração do leitor alterada");
-        _engine.RegisterReader(id, Describe(options), _time.GetUtcNow(), options.EnabledAntennas);
-        await SuperviseAsync(id, options, cancellationToken);
+        bool remote = options.Connection == ReaderConnection.Edge;
+        _engine.RegisterReader(id, Describe(options), _time.GetUtcNow(), options.EnabledAntennas, remote);
+
+        if (!remote)
+        {
+            await new ReaderLoop(id, options, _time, _loggerFactory).RunAsync(
+                () => SetState(id, ReaderState.Online),
+                error => SetState(id, ReaderState.Offline, error),
+                _queue.Add,
+                cancellationToken);
+        }
     }
 
     /// <summary>Fecha o período conectado, se havia um, para o tempo no ar sair certo nos relatórios.</summary>
     private void Disconnect(string id, string reason)
     {
-        ReaderStatus? status = _engine.GetReaders()
-            .FirstOrDefault(reader => reader.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
-
-        if (status?.State == ReaderState.Online)
+        if (_engine.FindReader(id)?.State == ReaderState.Online)
         {
             SetState(id, ReaderState.Offline, reason);
-        }
-    }
-
-    private async Task SuperviseAsync(string id, ReaderOptions options, CancellationToken cancellationToken)
-    {
-        IReaderSource source = CreateSource(id, options);
-        TimeSpan backoff = InitialBackoff;
-
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            DateTimeOffset? connectedAt = null;
-            string error = "conexão encerrada";
-
-            try
-            {
-                await source.RunAsync(
-                    () =>
-                    {
-                        connectedAt = _time.GetUtcNow();
-                        SetState(id, ReaderState.Online);
-                        _logger.LogInformation("Leitor {Reader} conectado.", id);
-                    },
-                    _queue.Add,
-                    cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception exception)
-            {
-                error = exception.Message;
-            }
-
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-
-            SetState(id, ReaderState.Offline, error);
-
-            if (_time.GetUtcNow() - connectedAt >= HealthyAfter)
-            {
-                backoff = InitialBackoff;
-            }
-
-            _logger.LogWarning("Leitor {Reader} fora do ar: {Error}. Nova tentativa em {Delay} s.", id, error, backoff.TotalSeconds);
-
-            try
-            {
-                await Task.Delay(backoff, _time, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            backoff = backoff * 2 < MaxBackoff ? backoff * 2 : MaxBackoff;
         }
     }
 
@@ -220,18 +172,10 @@ public sealed class ReaderSupervisor : IHostedService
         _events.Publish(_engine.SetReaderState(id, state, _time.GetUtcNow(), error));
     }
 
-    private IReaderSource CreateSource(string id, ReaderOptions options)
-    {
-        return options.Type switch
-        {
-            ReaderSourceType.Simulator => new SimulatedReaderSource(id, options, _time),
-            _ => new OctaneReaderSource(id, options, _time, _loggerFactory.CreateLogger<OctaneReaderSource>())
-        };
-    }
-
     private static string Describe(ReaderOptions options)
     {
-        return options.Type == ReaderSourceType.Simulator ? "simulador" : options.Hostname;
+        string source = options.Type == ReaderSourceType.Simulator ? "simulador" : options.Hostname;
+        return options.Connection == ReaderConnection.Direct ? source : source.Length == 0 ? "edge" : $"edge, {source}";
     }
 
     /// <param name="Fingerprint">Configuração em uso; nulo depois que o leitor foi removido.</param>

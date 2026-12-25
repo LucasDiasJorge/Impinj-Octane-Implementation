@@ -41,13 +41,13 @@ internal sealed class ReadMeter
     public void RecordRead(TagRead read, bool ignored)
     {
         AntennaHour hour = HourOf(read.ReceivedAt, read.ReaderId, read.Antenna);
-        hour.Reads++;
-        hour.Ignored += ignored ? 1 : 0;
+        hour.Reads += read.Count;
+        hour.Ignored += ignored ? read.Count : 0;
 
         if (read.RssiDbm is { } rssi)
         {
-            hour.RssiSum += rssi;
-            hour.RssiCount++;
+            hour.RssiSum += rssi * read.Count;
+            hour.RssiCount += read.Count;
         }
     }
 
@@ -65,10 +65,10 @@ internal sealed class ReadMeter
         }
     }
 
-    public void RecordRuleHit(string ruleId, DateTimeOffset at)
+    public void RecordRuleHit(string ruleId, TagRead read)
     {
-        (DateTimeOffset, string) key = (Truncate(at), ruleId);
-        _rules[key] = _rules.GetValueOrDefault(key) + 1;
+        (DateTimeOffset, string) key = (Truncate(read.ReceivedAt), ruleId);
+        _rules[key] = _rules.GetValueOrDefault(key) + read.Count;
     }
 
     public MeterReading Drain()

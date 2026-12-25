@@ -19,6 +19,9 @@ public sealed class ReportService
     private const int MaxOccurrences = 500;
     private const int MaxOutages = 500;
 
+    /// <summary>Trocar a configuração reconecta o leitor em um instante, e isso não é queda.</summary>
+    private const double MinOutageSeconds = 1;
+
     /// <summary>1, 5, 15 minutos, 1, 4 e 24 horas.</summary>
     private static readonly double[] DwellBounds = [60, 300, 900, 3_600, 14_400, 86_400];
 
@@ -333,7 +336,7 @@ public sealed class ReportService
             outages.Add(new Outage(readerId, open, null, (end - open).TotalSeconds, reason));
         }
 
-        outages.RemoveAll(outage => outage.Seconds <= 0);
+        outages.RemoveAll(outage => outage.Seconds < MinOutageSeconds);
         known += knownSince is { } current ? Math.Max(0, (end - current).TotalSeconds) : 0;
         double down = outages.Sum(outage => outage.Seconds);
 

@@ -39,7 +39,8 @@ public sealed class EventLog
     }
 
     /// <summary>Grava o que estiver pendente. Se o banco falhar, os eventos ficam para a próxima tentativa.</summary>
-    public void Flush()
+    /// <returns>Verdadeiro se não sobrou nada por gravar.</returns>
+    public bool Flush()
     {
         lock (_flushGate)
         {
@@ -50,7 +51,7 @@ public sealed class EventLog
 
             if (_unsaved.Count == 0)
             {
-                return;
+                return true;
             }
 
             try
@@ -58,6 +59,7 @@ public sealed class EventLog
                 _store.Append(_unsaved, _options.Current.Delivery.ShouldDeliver);
                 _unsaved = [];
                 _signal.Notify();
+                return true;
             }
             catch (Exception exception)
             {
@@ -69,6 +71,8 @@ public sealed class EventLog
                     _unsaved.RemoveRange(0, excess);
                     _logger.LogCritical("{Count} eventos descartados: o banco não aceita gravação.", excess);
                 }
+
+                return false;
             }
         }
     }

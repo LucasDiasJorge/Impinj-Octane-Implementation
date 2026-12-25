@@ -2,6 +2,8 @@
 
 Plataforma de leituras RFID em cima do Octane SDK. Fica entre os leitores Impinj e a sua API: recebe milhares de leituras cruas, descarta o que não interessa e entrega só o que aconteceu de fato (tag entrou, mudou de zona, saiu).
 
+São dois programas. A **central** (`rfid-platform`) tem o painel, os relatórios, as configurações e a entrega. O **edge** (`rfid-edge`) é opcional: roda no leitor, ou ao lado dele, e só fornece leituras. Sem o edge, a central se conecta direto ao leitor pela rede.
+
 ![Painel com as tags em cada zona, o tráfego e o que pede atenção](docs/painel.png)
 
 Na demonstração simulada, 99% das leituras são eliminadas antes de chegar na API externa.
@@ -61,6 +63,70 @@ Sem `Api:Key`, a API só atende chamadas da própria máquina. Para acessar de o
 
 Um nome de configuração escrito errado impede a plataforma de subir e aparece no erro.
 
+## Leitor remoto, com o edge
+
+O `rfid-edge` não tem painel, banco nem porta aberta. Ele lê, aplica o filtro, junta as leituras repetidas e envia para a central, que decide todo o resto. Como é sempre ele que procura a central, funciona atrás de roteador ou firewall sem liberar nada na entrada.
+
+```
+leitor ─► filtro ─► junta repetidas ─► guarda se a rede cair ══► central ─► eventos, relatórios, sua API
+   ▲                                                                │
+   └──────────── antenas, potência, regras de ignore ◄──────────────┘
+```
+
+1. Deixe a central acessível para o leitor: `Urls` em `http://0.0.0.0:5080` e `Platform__Api__Key` definida.
+2. Em **Configurações, Leitores**, adicione o leitor, escolha **Remoto (edge)** e salve.
+3. Clique em **Gerar chave**. Ela aparece uma vez só, com o comando pronto.
+4. Ligue o edge com ela:
+
+```bash
+Edge__CentralUrl=https://rfid.suaempresa.com Edge__Key=rfe_... ./rfid-edge
+```
+
+As mesmas duas opções podem ir em um `rfid-edge.json` ao lado do programa, como em [rfid-edge.exemplo.json](src/Rfid.Platform.Edge/rfid-edge.exemplo.json). Para experimentar sem leitor, adicione um simulador, marque-o como remoto e rode `Edge__Key=rfe_... dotnet run --launch-profile Demo` em `src/Rfid.Platform.Edge`.
+
+### Configurar à distância
+
+O que você salva para o leitor (antenas, potência, sensibilidade, filtro de ignore) chega a ele em cerca de 2 segundos, pelo painel ou pela API:
+
+```bash
+curl -X PATCH https://rfid.suaempresa.com/api/v1/readers/portal-doca \
+  -H "X-Api-Key: $CHAVE" -H 'Content-Type: application/json' \
+  -d '{ "antennas": [1, 2], "txPowerDbm": 27 }'
+```
+
+`GET /readers/{id}` mostra `edge.configApplied`, que fica `true` quando o edge já está usando a configuração. Se o leitor não aceitar um valor, como uma potência acima do limite dele, ele aparece fora do ar com o motivo em `status.lastError`; envie outro valor e ele volta. O edge guarda a última configuração em disco: se ligar sem rede, lê com ela.
+
+### Quando algo cai
+
+| O que cai | O que acontece |
+|-----------|----------------|
+| Rede ou central | O edge segue lendo e guarda até 64 MB. Quando volta, tudo é enviado na ordem e os eventos ganham a hora em que aconteceram. As saídas ficam congeladas até lá |
+| Leitor | O edge avisa a central, com o motivo, e segue tentando reconectar |
+| Edge | O período conta como queda no relatório Leitores. As tags presentes não ganham saída falsa |
+
+Se o espaço acabar, as leituras mais antigas se perdem, e o painel mostra quantas.
+
+### Onde o edge roda
+
+| Onde | Publicar com | Situação |
+|------|--------------|----------|
+| R700 de segunda geração (ARM de 64 bits, Linux 6.6) | `-r linux-arm64` | Executado em emulador, não no leitor |
+| R700 de primeira geração (ARM de 32 bits) | `-r linux-arm` | Executado em emulador. Exige glibc 2.34 ou mais nova: confira a do firmware |
+| Speedway (R420 e família) | | Não cabe: há 32 MB para aplicativos, e o edge tem cerca de 80. Rode ao lado |
+| Mini PC, Raspberry Pi ou servidor ao lado do leitor | `-r linux-x64`, `linux-arm64` ou `win-x64` | O mesmo programa, com o endereço do leitor no cadastro |
+
+```bash
+dotnet publish src/Rfid.Platform.Edge -c Release -r linux-arm64 --self-contained -p:PublishSingleFile=true -o publicado-edge
+```
+
+Para instalar dentro do R700, o executável precisa ser empacotado com o Embedded Toolkit da Impinj, que não faz parte deste repositório.
+
+### Segurança
+
+- Cada leitor tem a própria chave. Ela só serve para enviar as leituras dele: não abre o painel nem a API. A central guarda apenas o hash.
+- Gerar outra chave, trocar para conexão direta ou remover o leitor cancela a anterior na hora.
+- Use HTTPS entre o edge e a central, com um proxy na frente dela. Em HTTP a chave passa aberta pela rede, e o edge avisa isso no log.
+
 ## O painel
 
 | Tela | O que tem |
@@ -115,9 +181,11 @@ leitor ─► fila ─► filtro de ignore ─► presença ─► eventos ─�
 | Pasta | O que tem |
 |-------|-----------|
 | `src/Rfid.Platform.Core` | O motor: filtro, presença, decodificação de EPC, insights. Não depende do SDK |
-| `src/Rfid.Platform.Host` | Leitores (via `Impinj.Helpers`), SQLite, entrega e API HTTP |
+| `src/Rfid.Platform.Readers` | Conexão com o leitor (via `Impinj.Helpers`), simulador e o contrato entre edge e central |
+| `src/Rfid.Platform.Edge` | O `rfid-edge` |
+| `src/Rfid.Platform.Host` | A central: SQLite, relatórios, entrega, API HTTP e o lado dela da conversa com os edges |
 | `web` | Painel em HTML, CSS e TypeScript, sem framework. A base é o [Sinapse UI](web/sinapse/README.md), copiado em `web/sinapse`; as cores e o visual próprio ficam em `web/public` |
-| `tests` | Testes do motor, da entrega e da API |
+| `tests` | Testes do motor, da entrega, da API e do edge |
 
 ### Filtro de ignore
 
@@ -215,8 +283,10 @@ A especificação OpenAPI fica em `/openapi/v1.json`. Com chave configurada, env
 
 | Rota em `/api/v1` | Para quê |
 |------|----------|
-| `GET /overview` | Totais, tráfego, leitores, antenas e entrega |
+| `GET /overview` | Totais, tráfego, leitores, edges, antenas e entrega |
 | `GET /readers` | Situação de cada leitor |
+| `GET`, `PUT`, `PATCH`, `DELETE /readers/{id}` | Um leitor: configuração, situação e edge. `PATCH` muda só os campos enviados |
+| `POST`, `DELETE /readers/{id}/key` | Gera ou cancela a chave do edge |
 | `GET /analytics?hours=24` | Movimento por hora, permanência por zona, fluxos |
 | `GET /tags`, `GET /tags/{epc}` | Tags presentes; tudo sobre uma tag |
 | `GET /events?after={cursor}` | Eventos em ordem, para quem prefere consultar a receber |
@@ -242,7 +312,7 @@ dotnet test tests/Rfid.Platform.Tests -p:SkipWeb=true   # testes, sem compilar o
 cd web && npm run watch                                  # recompila o painel ao salvar
 ```
 
-Todas as opções, com os padrões, estão em [PlatformOptions.cs](src/Rfid.Platform.Host/Configuration/PlatformOptions.cs), [PresenceOptions.cs](src/Rfid.Platform.Core/Presence/PresenceOptions.cs) e [InsightOptions.cs](src/Rfid.Platform.Core/Insights/InsightOptions.cs).
+Todas as opções, com os padrões, estão em [ReaderOptions.cs](src/Rfid.Platform.Readers/ReaderOptions.cs), [PlatformOptions.cs](src/Rfid.Platform.Host/Configuration/PlatformOptions.cs), [PresenceOptions.cs](src/Rfid.Platform.Core/Presence/PresenceOptions.cs) e [InsightOptions.cs](src/Rfid.Platform.Core/Insights/InsightOptions.cs).
 
 Para publicar:
 
@@ -255,6 +325,9 @@ dotnet publish src/Rfid.Platform.Host -c Release -r linux-arm --self-contained t
 ## Limites conhecidos
 
 - A conexão com leitor físico ainda não foi testada em hardware. O simulador passa pelo mesmo caminho a partir da fila de leituras.
-- O executável ARM compila, mas não foi executado em um leitor.
+- Os executáveis ARM do edge rodaram em emulador, com o simulador de leituras. Dentro de um leitor, ainda não. O da central só foi compilado.
+- Se faltar energia no edge enquanto a central está fora do ar, perde-se até cerca de 1 minuto de leituras, que ainda não tinha ido para o disco.
+- Se o edge ligar sem rede e com o relógio do aparelho errado, as leituras guardadas nesse período ficam com a hora errada. Configure NTP no leitor.
+- O SDK da Impinj precisa de IPv6 ligado na máquina que se conecta ao leitor, mesmo com endereço IPv4.
 - O Octane SDK 5.0.0 traz o SSH.NET 2024.1.0, que tem alertas de segurança (GHSA-mggc-4xg6-vcxf e GHSA-q939-rpr3-3284). A plataforma não usa a parte do SDK que depende dele (RShell).
 - Uma instância por banco: o SQLite guarda o estado e a fila de entrega de um processo só.

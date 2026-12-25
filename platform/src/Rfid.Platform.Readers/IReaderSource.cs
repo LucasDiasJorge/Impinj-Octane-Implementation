@@ -1,6 +1,6 @@
 using Rfid.Platform.Core.Model;
 
-namespace Rfid.Platform.Host.Readers;
+namespace Rfid.Platform.Readers;
 
 /// <summary>
 /// Origem de leituras. <see cref="RunAsync"/> dura enquanto a conexão durar: terminar ou

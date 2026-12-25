@@ -97,6 +97,7 @@ export const api = {
   settings: () => request<SettingsView>("GET", "/settings"),
   saveSection: <S extends SectionName>(section: S, input: SectionInputs[S]) => request<SettingsView>("PUT", `/settings/${section}`, input),
   resetSection: (section: SectionName) => request<SettingsView>("DELETE", `/settings/${section}`),
+  issueKey: (readerId: string) => request<{ key: string }>("POST", `/readers/${encodeURIComponent(readerId)}/key`),
   testReader: (hostname: string) => request<TestResult>("POST", "/settings/readers/test", { hostname }),
   testDelivery: (input: DeliveryInput) => request<TestResult>("POST", "/settings/delivery/test", input),
 };

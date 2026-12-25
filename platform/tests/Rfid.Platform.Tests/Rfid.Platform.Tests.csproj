@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rfid.Platform.Host\Rfid.Platform.Host.csproj" />
+    <ProjectReference Include="..\..\src\Rfid.Platform.Edge\Rfid.Platform.Edge.csproj" />
   </ItemGroup>
 
 </Project>

@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { h, loading, mount, partHead, type Child } from "../dom.js";
 import { LIVE_INTERVAL, type Live } from "../screen.js";
 import type { SectionName, SettingsView } from "../settings-types.js";
+import { edgeStatus } from "./edge.js";
 import { readerBadge } from "./overview.js";
 import { appearancePanel } from "./settings/appearance.js";
 import { deliveryForm } from "./settings/delivery.js";
@@ -22,7 +23,7 @@ interface Tab {
 
 export const settingsLinks: Tab[] = [
   { path: "geral", label: "Geral", keywords: "site nome retenção banco versão", lead: "Nome da instalação, histórico e modo do filtro.", sections: ["general", "filter"] },
-  { path: "leitores", label: "Leitores", keywords: "antena potência ip hostname portal", lead: "Quais leitores a plataforma conecta, e como cada um lê.", sections: ["readers"] },
+  { path: "leitores", label: "Leitores", keywords: "antena potência ip hostname portal edge remoto chave", lead: "Quais leitores a plataforma conecta, e como cada um lê.", sections: ["readers"] },
   { path: "zonas", label: "Zonas", keywords: "fluxos expedição recebimento doca", lead: "O que cada antena representa no seu negócio.", sections: ["zones"] },
   { path: "presenca", label: "Presença", keywords: "entrada saída tempo relance", lead: "Quando uma tag chegou, saiu ou mudou de zona de verdade.", sections: ["presence"] },
   { path: "insights", label: "Insights", keywords: "alertas sensibilidade limites", lead: "O quanto a plataforma avisa, e com que rigor.", sections: ["insights"] },
@@ -94,10 +95,16 @@ function sections(tab: Tab, settings: SettingsView, onDraft: () => void): Node[]
 }
 
 async function showReaderStates(body: HTMLElement): Promise<void> {
-  const { readers } = await api.overview();
+  const { readers, edges, now } = await api.overview();
   for (const slot of body.querySelectorAll<HTMLElement>("[data-reader-state]")) {
     const reader = readers.find(item => item.id === slot.dataset["readerState"]);
     mount(slot, reader?.state ?? null, () => [reader && readerBadge(reader.state)]);
     slot.title = reader?.lastError ?? "";
+  }
+  for (const slot of body.querySelectorAll<HTMLElement>("[data-edge]")) {
+    const id = slot.dataset["edge"]!;
+    const edge = edges.find(item => item.readerId === id);
+    const reader = readers.find(item => item.id === id);
+    mount(slot, [edge, reader, now], () => edgeStatus(edge, reader, now, () => showReaderStates(body)));
   }
 }

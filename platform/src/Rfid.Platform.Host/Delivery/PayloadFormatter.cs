@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Rfid.Platform.Core;
 using Rfid.Platform.Core.Epc;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Host.Configuration;

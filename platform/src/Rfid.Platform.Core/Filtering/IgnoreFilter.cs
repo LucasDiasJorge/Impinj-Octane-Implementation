@@ -34,7 +34,7 @@ public sealed class IgnoreFilter
     /// <summary>O que acontece com tags que não casam com nenhuma regra.</summary>
     public RuleAction DefaultAction { get; set; }
 
-    public IReadOnlyList<IgnoreRule> Rules => _rules.Select(compiled => compiled.Rule).ToList();
+    public IReadOnlyList<IgnoreRule> Rules { get; private set; } = [];
 
     public void Load(IEnumerable<IgnoreRule> rules)
     {
@@ -44,6 +44,7 @@ public sealed class IgnoreFilter
             .ThenBy(rule => rule.CreatedAt)
             .Select(rule => new CompiledRule(rule))
             .ToArray();
+        Rules = _rules.Select(compiled => compiled.Rule).ToList();
 
         HashSet<string> currentIds = _rules.Select(compiled => compiled.Rule.Id).ToHashSet(StringComparer.Ordinal);
 
@@ -110,7 +111,7 @@ public sealed class IgnoreFilter
             _hits[ruleId] = hits;
         }
 
-        hits.Reads++;
+        hits.Reads += read.Count;
         hits.LastHitAt = read.ReceivedAt;
         hits.LastEpc = read.Epc;
         _onHit?.Invoke(ruleId, read);

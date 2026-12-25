@@ -3,6 +3,7 @@ using Impinj.OctaneSdk;
 using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Core.Presence;
+using Rfid.Platform.Readers;
 
 namespace Rfid.Platform.Host.Configuration;
 
@@ -52,6 +53,7 @@ internal static class OptionsCheck
             "A numeração começa em 1.");
         report.Require(reader.EnabledAntennas.Distinct().Count() == reader.EnabledAntennas.Count, $"{field}:Antennas",
             "Há uma antena repetida.");
+        CheckEdge(report, field, reader);
 
         if (reader.Type == ReaderSourceType.Simulator)
         {
@@ -62,7 +64,8 @@ internal static class OptionsCheck
             return;
         }
 
-        report.Require(!string.IsNullOrWhiteSpace(reader.Hostname), $"{field}:Hostname", "É obrigatório.");
+        report.Require(reader.Connection == ReaderConnection.Edge || !string.IsNullOrWhiteSpace(reader.Hostname),
+            $"{field}:Hostname", "É obrigatório.");
         report.Require(Enum.TryParse<SearchMode>(reader.SearchMode, ignoreCase: true, out _), $"{field}:SearchMode",
             $"Use um destes valores: {string.Join(", ", Enum.GetNames<SearchMode>())}.");
         report.Range(reader.Session, 0, 3, $"{field}:Session");
@@ -76,6 +79,14 @@ internal static class OptionsCheck
                 $"{field}:AntennaPowerDbm:{antenna}", "Não está entre as antenas ligadas.");
             report.Range(power, 0, 36, $"{field}:AntennaPowerDbm:{antenna}");
         }
+    }
+
+    private static void CheckEdge(Report report, string field, ReaderOptions reader)
+    {
+        // Uma janela maior que isto atrapalharia a confirmação e a troca de zona, que olham poucos segundos.
+        report.Range(reader.Edge.WindowSeconds, 0.2, 2, $"{field}:Edge:WindowSeconds");
+        report.Range(reader.Edge.IgnoredWindowSeconds, 1, 300, $"{field}:Edge:IgnoredWindowSeconds");
+        report.Range(reader.Edge.BufferMegabytes, 1, 4_096, $"{field}:Edge:BufferMegabytes");
     }
 
     private static void CheckZones(Report report, PlatformOptions options)

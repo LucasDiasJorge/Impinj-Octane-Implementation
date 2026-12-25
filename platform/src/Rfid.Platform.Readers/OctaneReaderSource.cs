@@ -1,11 +1,12 @@
 using System.Globalization;
+using System.Net.Sockets;
 using Impinj.Helpers;
 using Impinj.OctaneSdk;
+using Microsoft.Extensions.Logging;
 using Rfid.Platform.Core.Model;
-using Rfid.Platform.Host.Configuration;
 using ReaderSettings = Impinj.OctaneSdk.Settings;
 
-namespace Rfid.Platform.Host.Readers;
+namespace Rfid.Platform.Readers;
 
 /// <summary>
 /// Leitor Impinj real, sobre o <see cref="ReaderSession"/> de Impinj.Helpers.
@@ -54,7 +55,7 @@ internal sealed class OctaneReaderSource : IReaderSource
         try
         {
             // As chamadas do SDK são síncronas e podem esperar a rede.
-            await Task.Run(() => session.Connect(_options.Hostname).Configure(Configure).Start(), cancellationToken);
+            await Task.Run(() => Start(session), cancellationToken);
             onConnected();
 
             while (true)
@@ -78,6 +79,21 @@ internal sealed class OctaneReaderSource : IReaderSource
         finally
         {
             await Task.Run(() => Close(session), CancellationToken.None);
+        }
+    }
+
+    private void Start(ReaderSession session)
+    {
+        string hostname = _options.Hostname.Length == 0 ? ReaderOptions.SameDevice : _options.Hostname;
+
+        try
+        {
+            session.Connect(hostname).Configure(Configure).Start();
+        }
+        catch (Exception exception) when (!Socket.OSSupportsIPv6)
+        {
+            // O SDK abre um soquete IPv6 até para endereços IPv4, e o erro original não ajuda ninguém.
+            throw new IOException("o IPv6 está desligado nesta máquina, e o SDK da Impinj precisa dele", exception);
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using Rfid.Platform.Core;
 using Rfid.Platform.Core.Filtering;
 using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Model;

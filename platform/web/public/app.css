@@ -464,3 +464,10 @@ legend { padding: 0; }
   .wk-kpi-value { font-size: 23px; }
   .search { max-width: none; }
 }
+
+/* ---------- edge ---------- */
+.edge-card { margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); }
+.edge-card p { margin: 0; }
+.edge-card .row + p { margin-top: 8px; }
+.edge-card .ws-status { gap: 7px 20px; margin: 14px 0 0; font-variant-numeric: tabular-nums; }
+.edge-card .field-error { margin: 0; }

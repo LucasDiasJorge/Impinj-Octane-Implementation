@@ -3,6 +3,7 @@ using Rfid.Platform.Core.Insights;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
+using Rfid.Platform.Host.Edges;
 using Rfid.Platform.Host.Storage;
 
 namespace Rfid.Platform.Host.Pipeline;
@@ -26,6 +27,7 @@ public sealed class PlatformPipeline : BackgroundService
     private readonly PlatformEngine _engine;
     private readonly PlatformStore _store;
     private readonly ReadQueue _queue;
+    private readonly EdgeGateway _edges;
     private readonly EventLog _events;
     private readonly DeliveryMonitor _delivery;
     private readonly UsageRecorder _usage;
@@ -43,6 +45,7 @@ public sealed class PlatformPipeline : BackgroundService
         PlatformEngine engine,
         PlatformStore store,
         ReadQueue queue,
+        EdgeGateway edges,
         EventLog events,
         DeliveryMonitor delivery,
         UsageRecorder usage,
@@ -53,6 +56,7 @@ public sealed class PlatformPipeline : BackgroundService
         _engine = engine;
         _store = store;
         _queue = queue;
+        _edges = edges;
         _events = events;
         _delivery = delivery;
         _usage = usage;
@@ -104,7 +108,8 @@ public sealed class PlatformPipeline : BackgroundService
         await base.StopAsync(cancellationToken);
 
         Drain();
-        _events.Flush();
+        _edges.Close();
+        _edges.Confirm(_events.Flush());
         _usage.Flush();
         _store.SaveLastAlive(_time.GetUtcNow());
     }
@@ -124,14 +129,17 @@ public sealed class PlatformPipeline : BackgroundService
             ReaderId = reader,
             Reason = "a plataforma foi desligada"
         }));
+        _edges.StartFrom(until);
     }
 
     private void RunOnce(DateTimeOffset now)
     {
         Drain();
+        _edges.Process();
 
         if (IsDue(ref _nextSweep, SweepInterval, now))
         {
+            _edges.CheckContact(now);
             _events.Publish(_engine.Tick(now));
         }
 
@@ -140,7 +148,7 @@ public sealed class PlatformPipeline : BackgroundService
             EvaluateInsights(now);
         }
 
-        _events.Flush();
+        _edges.Confirm(_events.Flush());
 
         if (IsDue(ref _nextAlive, AliveInterval, now))
         {

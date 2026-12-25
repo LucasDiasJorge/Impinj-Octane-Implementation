@@ -22,4 +22,10 @@ public sealed record TagRead
 
     /// <summary>Relógio do leitor, usado só para medir desvio.</summary>
     public DateTimeOffset? ReaderTimestamp { get; init; }
+
+    /// <summary>
+    /// Quantas leituras brutas este registro resume. Um edge agrupa as leituras seguidas da mesma
+    /// tag na mesma antena; <see cref="ReceivedAt"/> é a última e <see cref="RssiDbm"/> a média.
+    /// </summary>
+    public int Count { get; init; } = 1;
 }

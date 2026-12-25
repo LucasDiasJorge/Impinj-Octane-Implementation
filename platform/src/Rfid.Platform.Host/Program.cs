@@ -3,11 +3,13 @@ using Rfid.Platform.Core;
 using Rfid.Platform.Host.Api;
 using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
+using Rfid.Platform.Host.Edges;
 using Rfid.Platform.Host.Pipeline;
 using Rfid.Platform.Host.Readers;
 using Rfid.Platform.Host.Reports;
 using Rfid.Platform.Host.Settings;
 using Rfid.Platform.Host.Storage;
+using Rfid.Platform.Readers.Edge;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
@@ -19,6 +21,7 @@ builder.Services.AddSingleton<IValidateOptions<PlatformOptions>, PlatformOptions
 builder.Services.ConfigureHttpJsonOptions(json => PlatformJson.Configure(json.SerializerOptions));
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
+builder.Services.AddRequestDecompression();
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<SqliteDatabase>();
@@ -35,6 +38,9 @@ builder.Services.AddSingleton(services => new PlatformEngine(
     services.GetRequiredService<LiveOptions>().Current,
     services.GetRequiredService<TimeProvider>().GetUtcNow()));
 builder.Services.AddSingleton<ReadQueue>();
+builder.Services.AddSingleton<EdgeKeys>();
+builder.Services.AddSingleton<EdgeGateway>();
+builder.Services.AddSingleton<ReaderEndpoints.Lookup>();
 builder.Services.AddSingleton<EventLog>();
 builder.Services.AddSingleton<RuleService>();
 builder.Services.AddSingleton<AnalyticsService>();
@@ -68,10 +74,12 @@ app.UseExceptionHandler();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseWhen(context => context.Request.Path.StartsWithSegments("/api"), api => api.UseMiddleware<ApiAccessMiddleware>());
+app.UseWhen(context => context.Request.Path.StartsWithSegments(EdgeProtocol.SyncPath), edge => edge.UseRequestDecompression());
 
 app.MapOpenApi();
 app.MapGet("/health", () => new { status = "ok" }).ExcludeFromDescription();
 app.MapPlatformApi();
+app.MapEdgeSync();
 
 if (string.IsNullOrWhiteSpace(app.Services.GetRequiredService<IOptions<PlatformOptions>>().Value.Api.Key))
 {

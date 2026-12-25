@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using Rfid.Platform.Core.Presence;
 using Rfid.Platform.Host.Configuration;
+using Rfid.Platform.Readers;
 
 namespace Rfid.Platform.Tests;
 

@@ -9,6 +9,7 @@ using Rfid.Platform.Host.Configuration;
 using Rfid.Platform.Host.Delivery;
 using Rfid.Platform.Host.Readers;
 using Rfid.Platform.Host.Settings;
+using Rfid.Platform.Readers;
 
 namespace Rfid.Platform.Host.Api;
 
@@ -104,7 +105,7 @@ public static class SettingsEndpoints
             (long)time.GetElapsedTime(started).TotalMilliseconds));
     }
 
-    private static ValidationProblem Problem(IEnumerable<OptionsError> errors)
+    internal static ValidationProblem Problem(IEnumerable<OptionsError> errors)
     {
         return TypedResults.ValidationProblem(errors
             .GroupBy(error => error.Field)

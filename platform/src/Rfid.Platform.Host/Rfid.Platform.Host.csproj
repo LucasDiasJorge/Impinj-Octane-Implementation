@@ -23,7 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Rfid.Platform.Core\Rfid.Platform.Core.csproj" />
-    <ProjectReference Include="..\..\..\src\Impinj.Helpers\Impinj.Helpers.csproj" />
+    <ProjectReference Include="..\Rfid.Platform.Readers\Rfid.Platform.Readers.csproj" />
   </ItemGroup>
 
   <!--

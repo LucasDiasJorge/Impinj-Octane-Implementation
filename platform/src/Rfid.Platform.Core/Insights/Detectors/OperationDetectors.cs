@@ -32,9 +32,14 @@ internal sealed class ReaderDetector : IInsightDetector
             Kind = InsightKinds.ReaderOffline,
             Severity = InsightSeverity.Critical,
             Title = $"Leitor {reader.Id} fora do ar",
-            Message = $"Sem conexão há {TextFormat.Duration(elapsed)}. A plataforma segue tentando reconectar e "
-                + "congelou as saídas das tags que estavam nele, para não inventar movimento.",
-            Recommendation = "Verifique energia, rede e se outro sistema tomou a conexão LLRP do leitor.",
+            Message = $"Sem conexão há {TextFormat.Duration(elapsed)}. "
+                + (reader.Remote
+                    ? "Se o edge estiver ligado, ele guarda as leituras e as envia quando a rede voltar. "
+                    : "A plataforma segue tentando reconectar. ")
+                + "As saídas das tags que estavam nele ficam congeladas, para não inventar movimento.",
+            Recommendation = reader.Remote
+                ? "Verifique a energia do leitor, se o rfid-edge está rodando e se ele alcança o endereço da central."
+                : "Verifique energia, rede e se outro sistema tomou a conexão LLRP do leitor.",
             Evidence = new Dictionary<string, object?>
             {
                 ["readerId"] = reader.Id,

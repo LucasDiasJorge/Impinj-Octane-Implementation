@@ -2,9 +2,10 @@ import { toast } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
 import { columnChart, signal, sparkline } from "../charts.js";
 import { badge, button, empty, h, kpi, loading, mount, pageHead, panel, run, table, type Tone } from "../dom.js";
-import { ago, count, decibels, eventType, fullDay, percent, plural, time } from "../format.js";
+import { ago, capitalize, count, decibels, eventType, fullDay, percent, plural, time } from "../format.js";
 import { LIVE_INTERVAL, type Live } from "../screen.js";
-import type { AntennaHealth, Insight, Overview, PlatformEvent, ReaderState, ReaderStatus } from "../types.js";
+import type { AntennaHealth, EdgeView, Insight, Overview, PlatformEvent, ReaderState, ReaderStatus } from "../types.js";
+import { edgeSummary } from "./edge.js";
 import { severityTile } from "./insights.js";
 import { epcLink, eventIcon, place } from "./tag-dialog.js";
 import { zoneField } from "./zone-field.js";
@@ -66,7 +67,7 @@ function renderAlerts(container: HTMLElement, { readers, delivery }: Overview, r
 
   mount(container, [offline.map(({ id, lastError }) => [id, lastError]), failing && delivery, delivery.rejected], () => [
     ...offline.map(reader => h("div", { class: "callout callout-danger" },
-      h("b", {}, `${reader.id} está fora do ar. `), reader.lastError ?? "", " ",
+      h("b", {}, `${reader.id} está fora do ar. `), reader.lastError && `${capitalize(reader.lastError.replace(/\.$/, ""))}. `,
       h("a", { href: "#/configuracoes/leitores" }, "Conferir o leitor"))),
     failing && h("div", { class: "callout callout-danger" },
       h("b", {}, "A API externa não está respondendo. "),
@@ -182,14 +183,14 @@ export function readerBadge(state: ReaderState): HTMLElement {
   return badge(READER_STATES[state].tone, READER_STATES[state].label);
 }
 
-function renderReaders(container: HTMLElement, { readers, antennas, now }: Overview): void {
-  mount(container, [readers.map(({ id, state }) => [id, state]), antennas, now], () => readers.length === 0
+function renderReaders(container: HTMLElement, { readers, edges, antennas, now }: Overview): void {
+  mount(container, [readers.map(({ id, state }) => [id, state]), edges, antennas, now], () => readers.length === 0
     ? [panel("Leitores", null, [], empty("settings", "Nenhum leitor ainda", "Cadastre o primeiro para as leituras começarem a chegar.",
         h("a", { class: "btn btn-primary", href: "#/configuracoes/leitores" }, "Cadastrar leitor")))]
-    : readers.map(reader => readerPanel(reader, antennas.filter(antenna => antenna.readerId === reader.id), now)));
+    : readers.map(reader => readerPanel(reader, edges.find(edge => edge.readerId === reader.id), antennas.filter(antenna => antenna.readerId === reader.id), now)));
 }
 
-function readerPanel(reader: ReaderStatus, antennas: AntennaHealth[], now: string): HTMLElement {
+function readerPanel(reader: ReaderStatus, edge: EdgeView | undefined, antennas: AntennaHealth[], now: string): HTMLElement {
   const rows = antennas.map(antenna => h("tr", {},
     h("td", { class: "nowrap" }, h("b", {}, `Antena ${antenna.antenna}`), h("div", { class: "small muted" }, antenna.zone)),
     h("td", {}, sparkline(antenna.trend.slice(0, -1))),
@@ -199,7 +200,7 @@ function readerPanel(reader: ReaderStatus, antennas: AntennaHealth[], now: strin
     h("td", { class: "num" }, percent(antenna.ignoredShare)),
     h("td", { class: "nowrap" }, ago(antenna.lastReadAt, now))));
 
-  return panel(reader.id, reader.source, [readerBadge(reader.state)],
+  return panel(reader.id, edge ? edgeSummary(edge, now) : reader.source, [readerBadge(reader.state)],
     rows.length === 0
       ? h("p", { class: "muted small" }, "Nenhuma leitura deste leitor ainda.")
       : table([

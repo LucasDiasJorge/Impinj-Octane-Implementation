@@ -28,6 +28,9 @@ public sealed class PlatformEngine
     private static readonly TimeSpan LedgerMemory = TimeSpan.FromHours(24);
     private static readonly TimeSpan FlapMemory = TimeSpan.FromHours(1);
 
+    /// <summary>De quanto em quanto tempo procurar saídas ao repassar leituras guardadas.</summary>
+    private static readonly TimeSpan ReplayStep = TimeSpan.FromSeconds(1);
+
     private readonly Lock _gate = new();
     private readonly TimeSpan _bucketWidth;
     private readonly DateTimeOffset _startedAt;
@@ -72,7 +75,7 @@ public sealed class PlatformEngine
         _startedAt = startedAt;
         _bucketWidth = TimeSpan.FromSeconds(options.Insights.BucketSeconds);
         _zones = new ZoneMap(options.Zones, options.Flows);
-        _filter = new IgnoreFilter(options.Filter, (ruleId, read) => _meter.RecordRuleHit(ruleId, read.ReceivedAt));
+        _filter = new IgnoreFilter(options.Filter, _meter.RecordRuleHit);
         _presence = new PresenceTracker(options.Presence, _zones);
         _insights = new InsightBook(options.Insights);
         _traffic = new BucketRing(_bucketWidth, BucketCount);
@@ -118,8 +121,9 @@ public sealed class PlatformEngine
     /// Inclui um leitor ou o reinicia com outra configuração. Informando as antenas ligadas,
     /// as estatísticas das desligadas são esquecidas, para não parecerem antenas mudas.
     /// </summary>
+    /// <param name="remote">Quem conta o que o leitor vê é <see cref="Replay"/>, com o relógio dele.</param>
     public void RegisterReader(
-        string readerId, string source, DateTimeOffset now, IReadOnlyCollection<int>? antennas = null)
+        string readerId, string source, DateTimeOffset now, IReadOnlyCollection<int>? antennas = null, bool remote = false)
     {
         lock (_gate)
         {
@@ -132,9 +136,24 @@ public sealed class PlatformEngine
             _readers[readerId] = new ReaderEntry
             {
                 Antennas = antennas,
-                Status = new ReaderStatus { Id = readerId, Source = source, Since = now }
+                Status = new ReaderStatus { Id = readerId, Source = source, Remote = remote, Since = now }
             };
+            _presence.ResetClock(readerId);
             _presence.SetReaderOnline(readerId, online: false, now);
+        }
+    }
+
+    /// <summary>Atualiza um leitor remoto. Quem o reinicia é o edge, então a sessão continua.</summary>
+    public void UpdateReader(string readerId, string source, IReadOnlyCollection<int> antennas)
+    {
+        lock (_gate)
+        {
+            if (_readers.TryGetValue(readerId, out ReaderEntry? entry))
+            {
+                ForgetAntennas(readerId, antenna => !antennas.Contains(antenna));
+                entry.Antennas = antennas;
+                entry.Status = entry.Status with { Source = source };
+            }
         }
     }
 
@@ -155,18 +174,24 @@ public sealed class PlatformEngine
         }
     }
 
+    /// <param name="at">Quando aconteceu.</param>
+    /// <param name="recordedAt">Quando se soube, se foi depois.</param>
     public IReadOnlyList<PlatformEvent> SetReaderState(
-        string readerId, ReaderState state, DateTimeOffset now, string? error = null)
+        string readerId, ReaderState state, DateTimeOffset at, string? error = null, DateTimeOffset? recordedAt = null)
     {
         lock (_gate)
         {
-            ReaderEntry entry = _readers[readerId];
+            if (!_readers.TryGetValue(readerId, out ReaderEntry? entry))
+            {
+                return [];
+            }
+
             ReaderState previous = entry.Status.State;
 
             entry.Status = entry.Status with
             {
                 State = state,
-                Since = previous == state ? entry.Status.Since : now,
+                Since = previous == state ? entry.Status.Since : at,
                 LastError = state == ReaderState.Online ? null : error ?? entry.Status.LastError
             };
 
@@ -175,9 +200,21 @@ public sealed class PlatformEngine
                 return [];
             }
 
-            _presence.SetReaderOnline(readerId, state == ReaderState.Online, now);
+            _presence.SetReaderOnline(readerId, state == ReaderState.Online, at);
 
-            return [ReaderEvent(readerId, state, now, entry.Status.LastError)];
+            return [ReaderEvent(readerId, state, at, entry.Status.LastError) with { RecordedAt = recordedAt ?? at }];
+        }
+    }
+
+    /// <summary>Desvio do relógio de um leitor remoto, medido por quem recebe os lotes dele.</summary>
+    public void SetClockSkew(string readerId, double seconds)
+    {
+        lock (_gate)
+        {
+            if (_readers.TryGetValue(readerId, out ReaderEntry? entry))
+            {
+                entry.Status = entry.Status with { ClockSkewSeconds = seconds };
+            }
         }
     }
 
@@ -195,39 +232,41 @@ public sealed class PlatformEngine
 
     public IReadOnlyList<PlatformEvent> Ingest(TagRead read)
     {
-        if (read.Epc.Length == 0)
-        {
-            return [];
-        }
-
         lock (_gate)
         {
-            if (IsStray(read))
+            return Accept(read, read.ReceivedAt);
+        }
+    }
+
+    /// <summary>
+    /// Leituras de um leitor remoto, que chegam em lote e podem ter esperado horas pela rede.
+    /// O relógio do leitor anda junto com elas, e assim entradas, trocas e saídas recebem a hora
+    /// em que aconteceram, não a hora em que chegaram.
+    /// </summary>
+    /// <param name="until">Até quando o lote conta o que o leitor viu, inclusive o silêncio.</param>
+    public IReadOnlyList<PlatformEvent> Replay(
+        string readerId, IEnumerable<TagRead> reads, DateTimeOffset until, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            if (!_readers.ContainsKey(readerId))
             {
                 return [];
             }
 
-            TagIdentity identity = Identify(read.Epc);
-            FilterDecision decision = _filter.Evaluate(read, identity);
+            List<PlatformEvent> events = [];
 
-            RecordTraffic(read, decision.Ignored);
-
-            if (decision.Ignored)
+            foreach (TagRead read in reads.OrderBy(read => read.ReceivedAt))
             {
-                return [];
+                if (_presence.ClockOf(readerId) is not { } clock || read.ReceivedAt - clock >= ReplayStep)
+                {
+                    events.AddRange(Publish(_presence.AdvanceReader(readerId, read.ReceivedAt), now));
+                }
+
+                events.AddRange(Accept(read, now));
             }
 
-            IReadOnlyList<TagTransition> transitions = _presence.Observe(read);
-            List<PlatformEvent> events = Publish(transitions, read.ReceivedAt);
-            _ledger.RecordRead(read);
-
-            if (_presence.IsFirstSighting(read))
-            {
-                // Toda antena que viu a tag leva o crédito, não só a que a confirmou.
-                MonitorFor(read.ReaderId, read.Antenna).RecordOutcome(ghost: false, read.RssiDbm);
-                _meter.RecordOutcome(read.ReceivedAt, read.ReaderId, read.Antenna, ghost: false);
-            }
-
+            events.AddRange(Publish(_presence.AdvanceReader(readerId, until), now));
             return events;
         }
     }
@@ -303,12 +342,12 @@ public sealed class PlatformEngine
 
             foreach (TagRead read in _recentReads.Items)
             {
-                reads++;
+                reads += read.Count;
                 tags.Add(read.Epc);
 
                 if (compiled.Matches(read, Identify(read.Epc)))
                 {
-                    matchedReads++;
+                    matchedReads += read.Count;
                     matchedTags.Add(read.Epc);
                 }
             }
@@ -327,6 +366,23 @@ public sealed class PlatformEngine
                 SampleEpcs = matchedTags.Take(PreviewSamples).ToList(),
                 Warning = suspicious ? "Esta regra ignoraria quase todas as tags vistas recentemente." : null
             };
+        }
+    }
+
+    /// <summary>Regras em vigor. A lista é sempre a mesma enquanto nenhuma mudar.</summary>
+    public IReadOnlyList<IgnoreRule> GetRules()
+    {
+        lock (_gate)
+        {
+            return _filter.Rules;
+        }
+    }
+
+    public ReaderStatus? FindReader(string readerId)
+    {
+        lock (_gate)
+        {
+            return _readers.GetValueOrDefault(readerId)?.Status;
         }
     }
 
@@ -438,6 +494,34 @@ public sealed class PlatformEngine
         }
     }
 
+    private List<PlatformEvent> Accept(TagRead read, DateTimeOffset now)
+    {
+        if (read.Epc.Length == 0 || IsStray(read))
+        {
+            return [];
+        }
+
+        FilterDecision decision = _filter.Evaluate(read, Identify(read.Epc));
+        RecordTraffic(read, decision.Ignored);
+
+        if (decision.Ignored)
+        {
+            return [];
+        }
+
+        List<PlatformEvent> events = Publish(_presence.Observe(read), now);
+        _ledger.RecordRead(read);
+
+        if (_presence.IsFirstSighting(read))
+        {
+            // Toda antena que viu a tag leva o crédito, não só a que a confirmou.
+            MonitorFor(read.ReaderId, read.Antenna).RecordOutcome(ghost: false, read.RssiDbm);
+            _meter.RecordOutcome(read.ReceivedAt, read.ReaderId, read.Antenna, ghost: false);
+        }
+
+        return events;
+    }
+
     /// <summary>Leitura que ainda estava na fila quando o leitor ou a antena saiu da configuração.</summary>
     private bool IsStray(TagRead read)
     {
@@ -449,10 +533,10 @@ public sealed class PlatformEngine
 
     private void RecordTraffic(TagRead read, bool ignored)
     {
-        _reads++;
-        _ignoredReads += ignored ? 1 : 0;
+        _reads += read.Count;
+        _ignoredReads += ignored ? read.Count : 0;
         _recentReads.Add(read);
-        _traffic.Add(read.ReceivedAt, ignored, read.RssiDbm);
+        _traffic.Add(read, ignored);
         MonitorFor(read.ReaderId, read.Antenna).Record(read, ignored);
         _meter.RecordRead(read, ignored);
 
@@ -624,7 +708,7 @@ public sealed class PlatformEngine
         public required ReaderStatus Status { get; set; }
 
         /// <summary>Antenas ligadas; nulo quando não informadas.</summary>
-        public IReadOnlyCollection<int>? Antennas { get; init; }
+        public IReadOnlyCollection<int>? Antennas { get; set; }
 
         public void Record(TagRead read)
         {
@@ -637,8 +721,8 @@ public sealed class PlatformEngine
 
             Status = Status with
             {
-                LastReadAt = read.ReceivedAt,
-                ClockSkewSeconds = _skewSamples >= MinSkewSamples ? _skew : null
+                LastReadAt = Status.LastReadAt > read.ReceivedAt ? Status.LastReadAt : read.ReceivedAt,
+                ClockSkewSeconds = _skewSamples >= MinSkewSamples ? _skew : Status.ClockSkewSeconds
             };
         }
     }

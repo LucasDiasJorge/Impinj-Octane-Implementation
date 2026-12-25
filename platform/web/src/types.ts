@@ -143,6 +143,30 @@ export interface ReaderStatus {
   since: string;
   lastReadAt?: string;
   lastError?: string;
+  /** Quanto o relógio da central está à frente do relógio do leitor. */
+  clockSkewSeconds?: number;
+}
+
+export type EdgeState = "noKey" | "waiting" | "connected" | "lost";
+
+/** O edge que cuida de um leitor remoto. */
+export interface EdgeView {
+  readerId: string;
+  state: EdgeState;
+  keyHint?: string;
+  keyCreatedAt?: string;
+  lastContactAt?: string;
+  coveredUntil?: string;
+  version?: string;
+  runtime?: string;
+  startedAt?: string;
+  configApplied: boolean;
+  configError?: string;
+  storedBytes: number;
+  storedSince?: string;
+  rawReads: number;
+  records: number;
+  lostReads: number;
 }
 
 export interface AntennaHealth {
@@ -186,6 +210,7 @@ export interface Overview {
   eventsLast24Hours: Record<string, number>;
   traffic: { bucketSeconds: number; points: TrafficPoint[] };
   readers: ReaderStatus[];
+  edges: EdgeView[];
   antennas: AntennaHealth[];
   delivery: DeliveryStatus;
 }

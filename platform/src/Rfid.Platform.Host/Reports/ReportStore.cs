@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Rfid.Platform.Core;
 using Rfid.Platform.Core.Model;
 using Rfid.Platform.Core.Stats;
 using Rfid.Platform.Host.Configuration;

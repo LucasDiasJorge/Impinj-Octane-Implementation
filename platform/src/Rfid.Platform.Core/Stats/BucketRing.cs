@@ -1,3 +1,5 @@
+using Rfid.Platform.Core.Model;
+
 namespace Rfid.Platform.Core.Stats;
 
 public readonly record struct TrafficPoint(DateTimeOffset At, int Accepted, int Ignored, double? MeanRssi)
@@ -19,10 +21,16 @@ internal sealed class BucketRing
         _buckets = new Bucket[size];
     }
 
-    public void Add(DateTimeOffset at, bool ignored, double? rssi)
+    public void Add(TagRead read, bool ignored)
     {
-        long index = at.UtcTicks / _widthTicks;
+        long index = read.ReceivedAt.UtcTicks / _widthTicks;
         ref Bucket bucket = ref _buckets[index % _buckets.Length];
+
+        if (bucket.Index > index)
+        {
+            // Leitura que esperou a rede voltar e já saiu da janela.
+            return;
+        }
 
         if (bucket.Index != index)
         {
@@ -31,17 +39,17 @@ internal sealed class BucketRing
 
         if (ignored)
         {
-            bucket.Ignored++;
+            bucket.Ignored += read.Count;
         }
         else
         {
-            bucket.Accepted++;
+            bucket.Accepted += read.Count;
         }
 
-        if (rssi is not null)
+        if (read.RssiDbm is { } rssi)
         {
-            bucket.RssiSum += rssi.Value;
-            bucket.RssiCount++;
+            bucket.RssiSum += rssi * read.Count;
+            bucket.RssiCount += read.Count;
         }
     }
 
