@@ -351,6 +351,24 @@ public sealed class GuardianTests : IDisposable
     }
 
     [Fact]
+    public async Task ATrialThatEndsAnInstantEarlyIsNotMistakenForAHang()
+    {
+        InstalledPackage bad = new(new string('b', 64), "3.0.0", 1);
+        _versions.BeginTrial(bad, wasReading: true);
+        _launcher.TimerFiresEarly = true;
+
+        using Guardian guardian = new(_launcher, new RecoveryPlan(_versions, NullLogger<RecoveryPlan>.Instance), _versions,
+            new GuardianLimits(Silence: TimeSpan.FromMinutes(2), Trial: TimeSpan.FromMinutes(1), Stop: TimeSpan.FromSeconds(1)),
+            new TestEnvironment(), NullLogger<Guardian>.Instance);
+        await guardian.StartAsync(CancellationToken.None);
+
+        Assert.True((await _launcher.NextAsync()).Briefing.OnTrial);
+        FakeWorker back = await _launcher.NextAsync();
+        Assert.Equal((false, bad.Sha256), (back.Briefing.OnTrial, back.Briefing.Rejected?.Sha256));
+        await guardian.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
     public async Task AProgramThatDoesNotOpenIsTriedAgain()
     {
         _launcher.Refuse = true;
@@ -367,6 +385,7 @@ public sealed class GuardianTests : IDisposable
         private readonly Channel<FakeWorker> _started = Channel.CreateUnbounded<FakeWorker>();
 
         public volatile bool Refuse;
+        public volatile bool TimerFiresEarly;
         public int Refusals;
         public int Count;
 
@@ -379,7 +398,7 @@ public sealed class GuardianTests : IDisposable
             }
 
             Interlocked.Increment(ref Count);
-            FakeWorker worker = new(briefing);
+            FakeWorker worker = new(briefing, TimerFiresEarly && briefing.OnTrial);
             _started.Writer.TryWrite(worker);
             return worker;
         }
@@ -390,7 +409,7 @@ public sealed class GuardianTests : IDisposable
         }
     }
 
-    private sealed class FakeWorker(Briefing briefing) : IWorker
+    private sealed class FakeWorker(Briefing briefing, bool timerFiresEarly) : IWorker
     {
         private readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
         private int _code;
@@ -416,6 +435,11 @@ public sealed class GuardianTests : IDisposable
 
         public async ValueTask<string?> ReadAsync(CancellationToken cancellationToken)
         {
+            if (timerFiresEarly)
+            {
+                throw new OperationCanceledException();
+            }
+
             return await _lines.Reader.WaitToReadAsync(cancellationToken) && _lines.Reader.TryRead(out string? line) ? line : null;
         }
 

@@ -115,7 +115,10 @@ internal sealed class Guardian : BackgroundService
         {
             TimeSpan silenceLeft = _limits.Silence - TimeProvider.System.GetElapsedTime(lastPulse);
             TimeSpan trialLeft = _limits.Trial - TimeProvider.System.GetElapsedTime(started);
-            TimeSpan patience = onTrial && trialLeft < silenceLeft ? trialLeft : silenceLeft;
+
+            // Decidido antes de esperar: o temporizador pode disparar um instante antes do prazo medido.
+            bool trialEndsFirst = onTrial && trialLeft < silenceLeft;
+            TimeSpan patience = trialEndsFirst ? trialLeft : silenceLeft;
 
             using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
             limit.CancelAfter(patience > TimeSpan.Zero ? patience : TimeSpan.Zero);
@@ -128,7 +131,7 @@ internal sealed class Guardian : BackgroundService
             catch (OperationCanceledException)
             {
                 return stop.IsCancellationRequested ? null
-                    : onTrial && TimeProvider.System.GetElapsedTime(started) >= _limits.Trial
+                    : trialEndsFirst
                         ? new Ending(EndingKind.TrialExpired, "não conseguiu ler e falar com a central no prazo")
                         : new Ending(EndingKind.Failed, "o programa travou");
             }
