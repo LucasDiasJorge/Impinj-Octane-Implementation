@@ -42,7 +42,7 @@ internal sealed class ParasiteTagDetector : IInsightDetector
                 Message = $"{group.Key} é zona de passagem, mas tem {subject} respondendo sem parar "
                     + $"há até {TextFormat.Duration(longest)}.",
                 Recommendation = "Retire as tags do campo da antena ou aceite a regra para ignorá-las. "
-                    + "Se a zona é de armazenagem, marque-a como Storage na configuração.",
+                    + "Se a zona é de armazenagem, marque-a como Armazenagem nas configurações.",
                 Evidence = new Dictionary<string, object?>
                 {
                     ["zone"] = group.Key,

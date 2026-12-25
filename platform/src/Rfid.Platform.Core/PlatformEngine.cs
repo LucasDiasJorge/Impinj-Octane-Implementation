@@ -143,7 +143,11 @@ public sealed class PlatformEngine
     {
         lock (_gate)
         {
-            List<PlatformEvent> events = Publish(_presence.RemoveReader(readerId), now);
+            List<PlatformEvent> events =
+            [
+                ReaderEvent(readerId, ReaderState.Offline, now, EventTypes.ReaderRemovedReason),
+                .. Publish(_presence.RemoveReader(readerId), now)
+            ];
             ForgetAntennas(readerId, _ => true);
             _readers.Remove(readerId);
             _removedReaders.Add(readerId);
@@ -173,18 +177,20 @@ public sealed class PlatformEngine
 
             _presence.SetReaderOnline(readerId, state == ReaderState.Online, now);
 
-            return
-            [
-                new PlatformEvent
-                {
-                    Type = state == ReaderState.Online ? EventTypes.ReaderOnline : EventTypes.ReaderOffline,
-                    OccurredAt = now,
-                    RecordedAt = now,
-                    ReaderId = readerId,
-                    Reason = entry.Status.LastError
-                }
-            ];
+            return [ReaderEvent(readerId, state, now, entry.Status.LastError)];
         }
+    }
+
+    private static PlatformEvent ReaderEvent(string readerId, ReaderState state, DateTimeOffset now, string? reason)
+    {
+        return new PlatformEvent
+        {
+            Type = state == ReaderState.Online ? EventTypes.ReaderOnline : EventTypes.ReaderOffline,
+            OccurredAt = now,
+            RecordedAt = now,
+            ReaderId = readerId,
+            Reason = reason
+        };
     }
 
     public IReadOnlyList<PlatformEvent> Ingest(TagRead read)

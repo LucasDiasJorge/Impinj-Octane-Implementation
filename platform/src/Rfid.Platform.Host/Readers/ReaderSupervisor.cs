@@ -127,7 +127,6 @@ public sealed class ReaderSupervisor : IHostedService
     {
         await previous.ConfigureAwait(ConfigureAwaitOptions.ForceYielding | ConfigureAwaitOptions.SuppressThrowing);
 
-        Disconnect(id, "leitor removido da configuração");
         _events.Publish(_engine.RemoveReader(id, _time.GetUtcNow()));
         _logger.LogInformation("Leitor {Reader} removido.", id);
     }

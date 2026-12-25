@@ -35,7 +35,10 @@ public sealed record ReportPeriod(DateTimeOffset From, DateTimeOffset To, TimeSp
     }
 }
 
-public sealed record ReportHeader(DateTimeOffset From, DateTimeOffset To, string Bucket);
+/// <param name="HistoryStart">
+/// De quando em diante o histórico está completo. Uma comparação que começa antes está incompleta.
+/// </param>
+public sealed record ReportHeader(DateTimeOffset From, DateTimeOffset To, string Bucket, DateTimeOffset? HistoryStart);
 
 public sealed record MovementTotals(int Entries, int Moves, int Exits, int DistinctTags);
 

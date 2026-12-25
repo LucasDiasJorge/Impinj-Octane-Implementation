@@ -13,6 +13,12 @@ public static class EventTypes
 
     public static readonly IReadOnlyList<string> All =
         [TagEntered, TagMoved, TagDeparted, ReaderOnline, ReaderOffline, InsightRaised];
+
+    /// <summary>
+    /// Motivo do <see cref="ReaderOffline"/> de um leitor tirado da configuração. Não é uma queda:
+    /// daí em diante ninguém espera que ele responda.
+    /// </summary>
+    public const string ReaderRemovedReason = "leitor removido da configuração";
 }
 
 /// <summary>

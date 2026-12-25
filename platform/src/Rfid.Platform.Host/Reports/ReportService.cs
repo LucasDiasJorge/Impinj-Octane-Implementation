@@ -174,6 +174,7 @@ public sealed class ReportService
             .Union(_options.Current.Readers.Keys, StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.OrdinalIgnoreCase)
             .Select(reader => MeasureUptime(reader, events[reader].ToList(), period.From, end))
+            .Where(reader => reader.Uptime.KnownSeconds > 0 || _options.Current.Readers.ContainsKey(reader.Uptime.ReaderId))
             .ToList();
 
         return new ReaderReport(
@@ -288,12 +289,13 @@ public sealed class ReportService
 
     /// <summary>
     /// Tempo no ar só sobre o período em que o estado do leitor é conhecido: antes do primeiro
-    /// registro dele não há o que afirmar.
+    /// registro dele e depois de sair da configuração não há o que afirmar.
     /// </summary>
     internal static (ReaderUptime Uptime, List<Outage> Outages) MeasureUptime(
         string readerId, IReadOnlyList<PlatformEvent> events, DateTimeOffset from, DateTimeOffset end)
     {
         List<Outage> outages = [];
+        double known = 0;
         DateTimeOffset? knownSince = null;
         DateTimeOffset? downSince = null;
         string? reason = null;
@@ -302,19 +304,27 @@ public sealed class ReportService
         {
             bool online = entry.Type == EventTypes.ReaderOnline;
             DateTimeOffset at = entry.OccurredAt < from ? from : entry.OccurredAt;
+            bool removed = !online && entry.Reason == EventTypes.ReaderRemovedReason;
 
-            // Se o primeiro registro é uma queda, o leitor vinha conectado desde antes.
-            knownSince ??= online ? at : from;
-
-            if (online && downSince is { } start)
+            if ((online || removed) && downSince is { } start)
             {
                 outages.Add(new Outage(readerId, start, at, (at - start).TotalSeconds, reason));
                 downSince = null;
             }
-            else if (!online && downSince is null)
+            else if (!online && !removed && downSince is null)
             {
                 downSince = at;
                 reason = entry.Reason;
+            }
+
+            if (removed)
+            {
+                known += knownSince is { } since ? (at - since).TotalSeconds : 0;
+                knownSince = null;
+            }
+            else
+            {
+                knownSince ??= at;
             }
         }
 
@@ -324,7 +334,7 @@ public sealed class ReportService
         }
 
         outages.RemoveAll(outage => outage.Seconds <= 0);
-        double known = knownSince is { } since ? Math.Max(0, (end - since).TotalSeconds) : 0;
+        known += knownSince is { } current ? Math.Max(0, (end - current).TotalSeconds) : 0;
         double down = outages.Sum(outage => outage.Seconds);
 
         return (new ReaderUptime(
@@ -398,9 +408,10 @@ public sealed class ReportService
         return new ProductKey(identity.Gtin, identity.CompanyPrefix, identity.Scheme);
     }
 
-    private static ReportHeader Header(ReportPeriod period)
+    private ReportHeader Header(ReportPeriod period)
     {
-        return new ReportHeader(period.From, period.To, period.BucketWidth == TimeSpan.FromDays(1) ? "day" : "hour");
+        string bucket = period.BucketWidth == TimeSpan.FromDays(1) ? "day" : "hour";
+        return new ReportHeader(period.From, period.To, bucket, _reports.GetHistoryStart());
     }
 
     private readonly record struct ProductKey(string? Gtin, string? CompanyPrefix, string Scheme);

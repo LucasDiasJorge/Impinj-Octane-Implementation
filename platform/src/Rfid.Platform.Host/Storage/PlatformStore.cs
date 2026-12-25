@@ -43,6 +43,7 @@ public sealed record RejectedDelivery(PlatformEvent Event, string? Error);
 public sealed class PlatformStore
 {
     private const string LastAliveKey = "last-alive";
+    internal const string PrunedBeforeKey = "pruned-before";
 
     private readonly SqliteDatabase _database;
 
@@ -414,13 +415,25 @@ public sealed class PlatformStore
                 command => Bind(command, "$before", before.ToUnixTimeMilliseconds()));
         }
 
+        // Maior corte já feito: antes dele só restam eventos avulsos, preservados abaixo.
+        _database.Execute(
+            """
+            INSERT INTO meta (key, value) VALUES ($key, $before)
+            ON CONFLICT (key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))
+            """,
+            command =>
+            {
+                Bind(command, "$key", PrunedBeforeKey);
+                Bind(command, "$before", before.ToUnixTimeMilliseconds());
+            });
+
         return _database.Execute(
             """
             DELETE FROM events
             WHERE occurred_at < $before
               AND seq NOT IN (SELECT seq FROM outbox)
               AND seq NOT IN (
-                SELECT MAX(seq) FROM events WHERE type IN ('reader.online', 'reader.offline')
+                SELECT MAX(seq) FROM events WHERE type IN ('reader.online', 'reader.offline') AND occurred_at < $before
                 GROUP BY json_extract(payload, '$.readerId'))
               AND NOT (epc IS NOT NULL AND type <> $departed
                 AND seq = (SELECT MAX(last.seq) FROM events last WHERE last.epc = events.epc))

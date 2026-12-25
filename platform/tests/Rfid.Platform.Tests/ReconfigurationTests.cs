@@ -55,8 +55,9 @@ public sealed class ReconfigurationTests
         scenario.Events.AddRange(scenario.Engine.RemoveReader(Scenario.Reader, scenario.Now));
         scenario.ReadFor(3 * Second, Scenario.SampleEpc);
 
-        PlatformEvent departed = Assert.Single(scenario.Events);
-        Assert.Equal((EventTypes.TagDeparted, "reader-removed"), (departed.Type, departed.Reason));
+        Assert.Equal(
+            [(EventTypes.ReaderOffline, EventTypes.ReaderRemovedReason), (EventTypes.TagDeparted, "reader-removed")],
+            scenario.Events.Select(entry => (entry.Type, entry.Reason)));
         Assert.Empty(scenario.Engine.GetPresentTags());
         Assert.Empty(scenario.Engine.GetReaders());
         Assert.Empty(scenario.Engine.GetAntennas(scenario.Now));

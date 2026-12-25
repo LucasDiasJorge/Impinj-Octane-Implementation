@@ -23,6 +23,19 @@ public sealed class ReportStore
         _database = database;
     }
 
+    /// <summary>De quando em diante o histórico está completo; nulo se ainda não há eventos.</summary>
+    public DateTimeOffset? GetHistoryStart()
+    {
+        return _database.Read<DateTimeOffset?>(
+            """
+            SELECT MAX(
+              (SELECT MIN(occurred_at) FROM events),
+              COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = $key), 0))
+            """,
+            command => Bind(command, "$key", PlatformStore.PrunedBeforeKey),
+            reader => reader.IsDBNull(0) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)))[0];
+    }
+
     public IReadOnlyList<(DateTimeOffset Bucket, string Type, int Count)> CountTagEvents(ReportPeriod period)
     {
         return _database.Read(

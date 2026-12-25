@@ -69,6 +69,23 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void TheHeaderTellsWhereTheHistoryStarts()
+    {
+        Assert.Null(_reports.Movement(Day()).Period.HistoryStart);
+
+        Append(SampleEvents.Tag(EventTypes.TagEntered, "AA01", second: 60), SampleEvents.Tag(EventTypes.TagEntered, "AA02", second: -60));
+
+        Assert.Equal(Noon.AddSeconds(-60), _reports.Movement(Day()).Period.HistoryStart);
+
+        // Quem continua presente sobrevive à limpeza, mas não faz o histórico parecer mais longo.
+        _temporary.Store.Prune(Noon.AddHours(1));
+        _temporary.Store.Prune(Noon.AddHours(-5));
+
+        Assert.NotEmpty(_temporary.Store.QueryEvents(new EventQuery()));
+        Assert.Equal(Noon.AddHours(1), _reports.Movement(Day()).Period.HistoryStart);
+    }
+
+    [Fact]
     public void ConfiguredFlowsAppearEvenWithoutMovement()
     {
         FlowSummary empty = Assert.Single(_reports.Flows(Day()).Flows);
@@ -154,6 +171,25 @@ public sealed class ReportTests : IDisposable
         Assert.Equal(0.9, ReportService.MeasureUptime("portal", [Reader(false, -5), Reader(true, 1)], from, end)
             .Uptime.Availability!.Value, 3);
         Assert.Null(ReportService.MeasureUptime("portal", [], from, end).Uptime.Availability);
+
+        // Leitor novo que nunca conectou: não há tempo no ar antes da primeira falha.
+        Assert.Equal(0, ReportService.MeasureUptime("portal", [Reader(false, 4, "sem rede")], from, end).Uptime.Availability);
+    }
+
+    [Fact]
+    public void RemovingAReaderIsNotAnOutage()
+    {
+        // 4 h no ar, 1 h fora, removido; volta à configuração 2 h depois e fica no ar.
+        (ReaderUptime uptime, List<Outage> outages) = ReportService.MeasureUptime("portal",
+            [Reader(true, 0), Reader(false, 4, "cabo"), Reader(false, 5, EventTypes.ReaderRemovedReason), Reader(true, 7)],
+            Noon, Noon.AddHours(12));
+
+        Assert.Equal((10 * 3_600, 3_600), (uptime.KnownSeconds, uptime.DownSeconds));
+        Assert.Equal(Noon.AddHours(5), Assert.Single(outages).End);
+
+        // Depois de removido, só aparece nos períodos em que ainda existia.
+        Append(Reader(true, -48), Reader(false, -30, EventTypes.ReaderRemovedReason));
+        Assert.Empty(_reports.Readers(Day(), Noon.AddDays(1)).Readers);
     }
 
     [Fact]
@@ -171,6 +207,10 @@ public sealed class ReportTests : IDisposable
     public void PruningKeepsTheLastStateOfEachReader()
     {
         Append(Reader(true, 0), Reader(false, 1), Reader(true, 2));
+
+        // O estado de antes do corte fica, mesmo havendo outro depois.
+        _temporary.Store.Prune(Noon.AddHours(1.5));
+        Assert.Equal([1, 2], _temporary.Store.QueryEvents(new EventQuery()).Select(kept => (kept.OccurredAt - Noon).TotalHours));
 
         _temporary.Store.Prune(Noon.AddDays(30));
 
