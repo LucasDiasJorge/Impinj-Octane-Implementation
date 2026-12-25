@@ -1,14 +1,16 @@
 import { h, s, type Child } from "./dom.js";
 import { axis, count } from "./format.js";
 
-const HEIGHT = 220;
-const MARGIN = { top: 12, right: 8, bottom: 26 };
+const HEIGHT = 240;
+const MARGIN = { top: 12, right: 8, bottom: 28 };
 /** Largura estimada de um caractere na fonte mais larga do kit, no tamanho do eixo. */
-const CHARACTER = 7.5;
+const CHARACTER = 7;
 const GAP = 2;
-const MAX_BAR = 26;
+const MAX_BAR = 22;
 const CORNER = 4;
 const MIN_WIDTH = 280;
+/** Abaixo desta largura por ponto, colunas lado a lado viram riscos: a mesma série sai como área. */
+const MIN_SLOT = 9;
 
 /** Uma cor de destaque para o que importa e um neutro para o contexto; verde e laranja ficam para estado. */
 export interface Series {
@@ -31,6 +33,8 @@ export interface ColumnChart {
   series: Series[];
   columns: Column[];
   stacked?: boolean;
+  /** Área com linha, para séries contínuas. Cada série parte do zero; nada é empilhado. */
+  area?: boolean;
   format?: (value: number) => string;
   /** Só números inteiros no eixo. */
   whole?: boolean;
@@ -38,7 +42,7 @@ export interface ColumnChart {
 
 const focused = new Map<string, string>();
 
-/** Colunas empilhadas ou lado a lado, com dica por mouse, toque e teclado. Acompanha a largura do painel. */
+/** Colunas ou áreas, com dica por mouse, toque e teclado. Acompanha a largura do painel. */
 export function columnChart(chart: ColumnChart): HTMLElement {
   const plot = h("div", {
     class: "chart", tabindex: 0, role: "group", "data-key": `chart-${chart.id}`,
@@ -78,6 +82,9 @@ function draw(plot: HTMLElement, chart: ColumnChart, width: number): void {
   const y = (value: number) => MARGIN.top + plotHeight * (1 - value / top);
   const x = (index: number) => left + slot * index + (slot - groupWidth) / 2;
 
+  const center = (index: number) => left + slot * (index + 0.5);
+  const asArea = chart.area === true || (!stacked && slot < MIN_SLOT);
+
   const svg = s("svg", { viewBox: `0 0 ${width} ${HEIGHT}`, width, height: HEIGHT, "aria-hidden": "true" });
 
   for (const [index, tick] of ticks.entries()) {
@@ -90,12 +97,21 @@ function draw(plot: HTMLElement, chart: ColumnChart, width: number): void {
   const every = Math.max(1, Math.ceil((longest * CHARACTER + 14) / slot));
   columns.forEach((column, index) => {
     if (index % every === 0) {
-      svg.append(s("text", { class: "tick", x: x(index) + groupWidth / 2, y: HEIGHT - 8, "text-anchor": "middle" }, column.tick));
+      svg.append(s("text", { class: "tick", x: center(index), y: HEIGHT - 8, "text-anchor": "middle" }, column.tick));
     }
   });
 
-  const tooltip = h("div", { class: "chart-tip", hidden: true, role: "status" });
-  const groups = columns.map((column, index) => {
+  const tooltip = h("div", { class: "chart-tip is-beside", hidden: true, role: "status" });
+  const highlight = asArea
+    ? drawAreas(svg, chart, center, y)
+    : drawColumns();
+
+  function drawColumns(): (index: number | null) => void {
+    const groups = columns.map(columnGroup);
+    return index => groups.forEach((group, position) => group.classList.toggle("is-dimmed", index !== null && position !== index));
+  }
+
+  function columnGroup(column: Column, index: number): SVGGElement {
     const group = s("g", { class: "column" });
     let base = y(0);
 
@@ -119,12 +135,12 @@ function draw(plot: HTMLElement, chart: ColumnChart, width: number): void {
 
     svg.append(group);
     return group;
-  });
+  }
 
   let selected: number | null = null;
   const select = (index: number | null) => {
     selected = index;
-    groups.forEach((group, position) => group.classList.toggle("is-dimmed", index !== null && position !== index));
+    highlight(index);
     const column = index === null ? undefined : columns[index];
     tooltip.hidden = !column;
 
@@ -136,7 +152,7 @@ function draw(plot: HTMLElement, chart: ColumnChart, width: number): void {
     tooltip.replaceChildren(
       h("div", { class: "chart-tip-title" }, column.title),
       ...series.map((item, position) => tipRow(format(column.values[position] ?? 0), item.label, item.tone)));
-    placeTip(tooltip, x(index) + groupWidth / 2, width);
+    placeBeside(tooltip, center(index), width);
   };
 
   const indexAt = (event: PointerEvent) => {
@@ -164,8 +180,82 @@ function draw(plot: HTMLElement, chart: ColumnChart, width: number): void {
   }
 }
 
+/** Uma área por série, a de contexto por baixo, e a guia vertical com os pontos do instante escolhido. */
+function drawAreas(
+  svg: SVGSVGElement, { id, columns, series }: ColumnChart, x: (index: number) => number, y: (value: number) => number,
+): (index: number | null) => void {
+  const base = y(0);
+  const guide = s("line", { class: "guide", y1: MARGIN.top, y2: base, visibility: "hidden" });
+  const dots: SVGCircleElement[] = [];
+  svg.append(guide);
+
+  for (const [position, { tone }] of [...series.entries()].reverse()) {
+    const points = columns.map((column, index): Point => [x(index), y(column.values[position] ?? 0)]);
+    const line = smoothPath(points);
+    const first = points[0];
+    const last = points[points.length - 1];
+    if (!first || !last) {
+      continue;
+    }
+    const fill = `fill-${id}-${position}`;
+    svg.append(
+      s("linearGradient", { id: fill, class: `fade is-${tone}`, x1: 0, x2: 0, y1: 0, y2: 1 },
+        s("stop", { offset: "0" }), s("stop", { offset: "1", "stop-opacity": 0 })),
+      s("path", { class: "area", d: `${line} L${last[0]},${base} L${first[0]},${base} Z`, fill: `url(#${fill})` }),
+      s("path", { class: `line is-${tone}`, d: line }));
+    dots[position] = s("circle", { class: `dot-mark is-${tone}`, r: 4.5, visibility: "hidden" });
+  }
+  svg.append(...dots.filter(Boolean));
+
+  return index => {
+    const visibility = index === null ? "hidden" : "visible";
+    guide.setAttribute("visibility", visibility);
+    dots.forEach((dot, position) => {
+      dot.setAttribute("visibility", visibility);
+      if (index !== null) {
+        dot.setAttribute("cx", String(x(index)));
+        dot.setAttribute("cy", String(y(columns[index]?.values[position] ?? 0)));
+      }
+    });
+    if (index !== null) {
+      guide.setAttribute("x1", String(x(index)));
+      guide.setAttribute("x2", String(x(index)));
+    }
+  };
+}
+
+type Point = [x: number, y: number];
+
+/** Curva cúbica monótona: suaviza sem passar do valor de nenhum ponto. */
+function smoothPath(points: Point[]): string {
+  const slopes = points.slice(1).map(([px, py], index) => {
+    const [x0, y0] = points[index]!;
+    return (py - y0) / (px - x0);
+  });
+  const tangents = points.map((_, index) => {
+    const before = slopes[index - 1] ?? slopes[index] ?? 0;
+    const after = slopes[index] ?? before;
+    return before * after <= 0 ? 0 : 2 * before * after / (before + after);
+  });
+  return points.map(([px, py], index) => {
+    if (index === 0) {
+      return `M${px},${py}`;
+    }
+    const [x0, y0] = points[index - 1]!;
+    const third = (px - x0) / 3;
+    return `C${x0 + third},${y0 + tangents[index - 1]! * third} ${px - third},${py - tangents[index]! * third} ${px},${py}`;
+  }).join(" ");
+}
+
 function tipRow(value: string, label: string, tone?: Series["tone"]): HTMLElement {
   return h("div", { class: "chart-tip-row" }, tone && h("span", { class: `swatch is-${tone}` }), h("strong", {}, value), label);
+}
+
+/** Ao lado do ponto, para não cobrir o valor que ela explica. */
+function placeBeside(tooltip: HTMLElement, center: number, width: number): void {
+  const space = 16;
+  const right = center + space + tooltip.offsetWidth <= width;
+  tooltip.style.left = `${Math.max(0, right ? center + space : center - space - tooltip.offsetWidth)}px`;
 }
 
 function placeTip(tooltip: HTMLElement, center: number, width: number): void {
@@ -265,18 +355,24 @@ export function heatMap(label: string, columns: string[], rows: { label: string;
       ...[0, 1, 2, 3, 4].map(step => h("i", { class: "ghb-cell", "data-l": step })), "mais"));
 }
 
-/** Tendência em miniatura, sem eixo: o valor exato está na coluna ao lado. */
-export function sparkline(values: number[]): Child {
-  const width = 96;
-  const height = 24;
+/** Tendência em miniatura, sem eixo: o valor exato está ao lado. */
+export function sparkline(values: number[], width = 96, height = 24): Child {
   if (values.length < 2) {
     return "–";
   }
   const max = Math.max(1, ...values);
-  const path = values
-    .map((value, index) => `${index === 0 ? "M" : "L"}${(index / (values.length - 1)) * width},${height - 2 - (value / max) * (height - 4)}`)
-    .join(" ");
-  return s("svg", { class: "sparkline", viewBox: `0 0 ${width} ${height}`, width, height, "aria-hidden": "true" }, s("path", { d: path }));
+  const line = smoothPath(values.map((value, index): Point =>
+    [(index / (values.length - 1)) * width, height - 2 - (value / max) * (height - 4)]));
+  return s("svg", { class: "sparkline", viewBox: `0 0 ${width} ${height}`, width, height, "aria-hidden": "true" },
+    s("path", { class: "area", d: `${line} L${width},${height} L0,${height} Z` }), s("path", { class: "line", d: line }));
+}
+
+const SIGNAL_LEVELS = [-Infinity, -67, -59, -51];
+
+/** Força do sinal em quatro barras. O valor em dBm fica ao lado: a barra só ajuda a comparar. */
+export function signal(rssiDbm: number | undefined): HTMLElement {
+  const level = rssiDbm === undefined ? 0 : SIGNAL_LEVELS.filter(limit => rssiDbm >= limit).length;
+  return h("span", { class: "signal", "data-level": level, "aria-hidden": "true" }, h("i", {}), h("i", {}), h("i", {}), h("i", {}));
 }
 
 /** Barra de proporção para dentro de uma tabela. */

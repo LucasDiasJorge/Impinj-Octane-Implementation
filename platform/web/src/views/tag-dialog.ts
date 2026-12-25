@@ -1,12 +1,41 @@
-import { need, openDialog } from "../../sinapse/sinapse.js";
+import { need, openDialog, toast } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
-import { append, empty, h, run, table } from "../dom.js";
-import { dateTime, duration, eventType, scheme } from "../format.js";
+import { append, badge, empty, h, icon, iconButton, run, type Icon } from "../dom.js";
+import { dateTime, decibels, duration, eventType, scheme } from "../format.js";
 import type { PlatformEvent, TagDetail, TagIdentity } from "../types.js";
+import { startRule } from "./rules.js";
 
-/** EPC que abre a ficha da tag. */
-export function epcLink(epc: string): HTMLElement {
-  return h("button", { type: "button", class: "epc-link", "data-key": `epc-${epc}`, onclick: () => void run(() => openTag(epc)) }, epc);
+/** O que muda de uma tag para outra é o fim do código: ele fica em destaque e o começo recua. */
+const EPC_TAIL = 8;
+
+export function epcText(epc: string): HTMLElement {
+  return h("span", { class: "epc" }, epc.length > EPC_TAIL && h("span", { class: "epc-head" }, epc.slice(0, -EPC_TAIL)), epc.slice(-EPC_TAIL));
+}
+
+/** EPC que abre a ficha da tag. Curto, mostra só o fim do código. */
+export function epcLink(epc: string, short = false): HTMLElement {
+  return h("button", {
+    type: "button", class: "epc-link", title: short ? epc : undefined, "aria-label": short ? `Tag ${epc}` : undefined,
+    "data-key": `epc-${epc}`, onclick: () => showTag(epc),
+  }, short && epc.length > EPC_TAIL ? h("span", { class: "epc" }, h("span", { class: "epc-head" }, "…"), epc.slice(-EPC_TAIL)) : epcText(epc));
+}
+
+export function showTag(epc: string): void {
+  void run(() => openTag(epc));
+}
+
+const EVENT_STYLE: Record<string, { icon: Icon; tone: string }> = {
+  "tag.entered": { icon: "enter", tone: "accent" },
+  "tag.moved": { icon: "move", tone: "accent" },
+  "tag.departed": { icon: "exit", tone: "idle" },
+  "reader.online": { icon: "waves", tone: "ok" },
+  "reader.offline": { icon: "waves", tone: "danger" },
+  "insight.raised": { icon: "bulb", tone: "warn" },
+};
+
+export function eventIcon(type: string): HTMLElement {
+  const { icon: name, tone } = EVENT_STYLE[type] ?? { icon: "info", tone: "idle" };
+  return h("span", { class: `tile is-${tone}` }, icon(name));
 }
 
 export function describeItem(identity: TagIdentity): string {
@@ -35,17 +64,32 @@ export function detail(event: PlatformEvent): string {
 
 async function openTag(epc: string): Promise<void> {
   const tag = await api.tag(epc);
-  void openDialog({
-    title: epc,
-    wide: true,
-    onOpen: dialog => append(need(".dialog-body", dialog), tagDetail(tag)),
+  const choice = await openDialog<"ignore">({
+    title: "Tag",
+    actions: [{ label: "Criar regra para ela", value: "ignore" }, { label: "Fechar", value: null }],
+    onOpen: dialog => {
+      dialog.classList.add("is-drawer");
+      append(need(".dialog-body", dialog), tagDetail(tag));
+    },
   });
+  if (choice === "ignore") {
+    startRule(epc);
+  }
+}
+
+/** Fora de HTTPS e de localhost o navegador não deixa copiar: melhor não oferecer. */
+function copyButton(text: string): HTMLElement | false {
+  return navigator.clipboard !== undefined && iconButton("copy", "Copiar o EPC", () => void run(async () => {
+    await navigator.clipboard.writeText(text);
+    toast("EPC copiado.", { type: "ok" });
+  }));
 }
 
 function tagDetail({ identity, tid, chip, presence, history }: TagDetail): HTMLElement[] {
   const fields: [string, string | undefined][] = [
-    ["Situação", presence ? `Presente em ${presence.zone} desde ${dateTime(presence.enteredAt)}` : "Ausente"],
-    ["Saída após", presence && `${duration(presence.timeoutSeconds)} sem leitura (aprendido desta tag)`],
+    ["Desde", presence && dateTime(presence.enteredAt)],
+    ["Sinal", presence?.rssiDbm === undefined ? undefined : decibels(presence.rssiDbm)],
+    ["Sai após", presence && `${duration(presence.timeoutSeconds)} sem leitura (aprendido desta tag)`],
     ["Tipo", scheme(identity.scheme)],
     ["GTIN", identity.gtin],
     ["SSCC", identity.sscc],
@@ -57,15 +101,18 @@ function tagDetail({ identity, tid, chip, presence, history }: TagDetail): HTMLE
   ];
 
   return [
+    h("div", { class: "tag-head" },
+      h("div", { class: "row" }, h("div", { class: "grow tag-code" }, epcText(identity.epc)), copyButton(identity.epc)),
+      presence ? badge("ok", `Presente em ${presence.zone}`) : badge("idle", "Ausente")),
     h("dl", { class: "ws-status" }, ...fields.filter(([, value]) => value).flatMap(([label, value]) =>
       [h("dt", {}, label), h("dd", {}, value)])),
-    h("h3", { class: "sub" }, "Histórico"),
+    h("h3", { class: "sub" }, "Percurso"),
     history.length === 0
       ? empty("clock", "Sem eventos", "Esta tag nunca gerou um evento.", null, true)
-      : table([{ label: "Quando" }, { label: "Evento" }, { label: "Onde" }, { label: "Detalhe" }], history.map(event => h("tr", {},
-          h("td", { class: "nowrap" }, dateTime(event.occurredAt)),
-          h("td", { class: "nowrap" }, eventType(event.type)),
-          h("td", { class: "nowrap" }, place(event)),
-          h("td", {}, detail(event)))), "Histórico da tag"),
+      : h("ol", { class: "timeline" }, ...history.map(event => h("li", {},
+          eventIcon(event.type),
+          h("div", { class: "grow" },
+            h("div", {}, h("b", {}, eventType(event.type)), event.zone && ` ${place(event)}`),
+            h("div", { class: "small muted" }, [dateTime(event.occurredAt), detail(event)].filter(text => text !== "–").join(" · ")))))),
   ];
 }

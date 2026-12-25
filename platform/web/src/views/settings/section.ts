@@ -93,6 +93,7 @@ export function sectionForm<S extends SectionName, D>(
   const drawFooter = () => {
     const changed = drafts.has(form.section);
     const origin = view.origins[form.section];
+    footer.classList.toggle("is-dirty", changed);
     replace(footer, [
       h("button", { type: "submit", class: "btn btn-primary", disabled: !changed, "data-key": "save" }, "Salvar"),
       changed && button("Descartar alterações", discard, { class: "btn btn-ghost", "data-key": "discard" }),

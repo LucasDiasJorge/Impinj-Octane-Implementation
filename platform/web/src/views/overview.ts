@@ -1,13 +1,16 @@
 import { toast } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
-import { columnChart, sparkline } from "../charts.js";
-import { badge, button, empty, h, kpi, loading, mount, pageHead, panel, run, table, type Child, type Tone } from "../dom.js";
-import { ago, count, decibels, duration, fullDay, hour, percent, plural, time } from "../format.js";
+import { columnChart, signal, sparkline } from "../charts.js";
+import { badge, button, empty, h, kpi, loading, mount, pageHead, panel, run, table, type Tone } from "../dom.js";
+import { ago, count, decibels, eventType, fullDay, percent, plural, time } from "../format.js";
 import { LIVE_INTERVAL, type Live } from "../screen.js";
-import type { Analytics, AntennaHealth, Insight, Overview, ReaderState, ReaderStatus } from "../types.js";
-import { severityBadge } from "./insights.js";
+import type { AntennaHealth, Insight, Overview, PlatformEvent, ReaderState, ReaderStatus } from "../types.js";
+import { severityTile } from "./insights.js";
+import { epcLink, eventIcon, place } from "./tag-dialog.js";
+import { zoneField } from "./zone-field.js";
 
 const MAX_INSIGHTS = 4;
+const FEED_SIZE = 12;
 
 let showTable = false;
 
@@ -16,15 +19,17 @@ export function overviewScreen(view: HTMLElement): Live {
   const alerts = h("div", { role: "status" });
   const kpis = h("div", { class: "wk-kpis" });
   const traffic = h("div", {}, loading());
-  const insights = h("div", {});
-  const activity = h("div", {});
-  const readers = h("div", {});
+  const zones = zoneField();
+  const insights = h("div", { class: "is-first" });
+  const feed = h("div", {});
+  const readers = h("div", { class: "stack-panels" });
 
   view.append(h("div", { class: "page" },
     pageHead("Painel", lead),
-    alerts, kpis, traffic,
-    h("div", { class: "wk-cols" }, insights, activity),
-    readers));
+    alerts, kpis, zones.element,
+    h("div", { class: "bento" },
+      h("div", { class: "stack-panels" }, traffic, readers),
+      h("div", { class: "stack-panels" }, insights, feed))));
 
   let last: Overview | null = null;
   const drawTraffic = () => last && renderTraffic(traffic, last, () => {
@@ -33,13 +38,16 @@ export function overviewScreen(view: HTMLElement): Live {
   });
 
   const refresh = async () => {
-    const [overview, found, analytics] = await Promise.all([api.overview(), api.insights(), api.analytics(24)]);
+    const [overview, found, analytics, tags, events] = await Promise.all([
+      api.overview(), api.insights(), api.analytics(24), api.tags(), api.events("", "", FEED_SIZE),
+    ]);
     last = overview;
     renderAlerts(alerts, overview, refresh);
     renderKpis(kpis, overview);
+    zones.update({ tags, antennas: overview.antennas, analytics, now: overview.now });
     drawTraffic();
     renderInsights(insights, found, overview.now);
-    renderActivity(activity, analytics);
+    renderFeed(feed, events.events, overview.now);
     renderReaders(readers, overview);
   };
   return { every: LIVE_INTERVAL, refresh };
@@ -80,7 +88,7 @@ function renderKpis(container: HTMLElement, { totals, traffic, delivery }: Overv
 
   mount(container, [totals, perMinute, delivery], () => [
     kpi("Tags presentes", count(totals.presentTags), plural(totals.ghostTags, "relance descartado", "relances descartados")),
-    kpi("Leituras por minuto", count(perMinute), "média do último minuto"),
+    kpi("Leituras por minuto", count(perMinute), "média do último minuto", "", sparkline(complete.map(point => point.total), 72, 28)),
     kpi("Ruído eliminado", percent(totals.noiseReduction, 1),
       `${plural(totals.reads, "leitura virou", "leituras viraram")} ${plural(totals.tagEvents, "evento", "eventos")}`),
     kpi("Ignoradas pelo filtro", percent(ignoredShare), plural(totals.ignoredReads, "leitura", "leituras")),
@@ -100,14 +108,16 @@ function deliveryKpi(delivery: Overview["delivery"]): HTMLElement {
 
 function renderTraffic(container: HTMLElement, { traffic }: Overview, toggle: () => void): void {
   const interval = traffic.bucketSeconds === 60 ? "minuto" : `${traffic.bucketSeconds} s`;
+  // O intervalo em curso ainda está enchendo: desenhado, pareceria uma queda.
+  const points = traffic.points.slice(0, -1);
 
-  mount(container, [traffic, showTable], () => [
+  mount(container, [points, showTable], () => [
     panel("Leituras recebidas", `Por intervalo de ${interval}`, [
       button(showTable ? "Ver gráfico" : "Ver tabela", toggle, { class: "btn btn-ghost btn-sm", "data-key": "traffic-table" }),
     ], showTable
       ? h("div", { class: "table-limit" }, table(
           [{ label: "Início" }, { label: "Aceitas", numeric: true }, { label: "Ignoradas", numeric: true }],
-          traffic.points.toReversed().map(point => h("tr", {},
+          points.toReversed().map(point => h("tr", {},
             h("td", {}, time(point.at)),
             h("td", { class: "num" }, count(point.accepted)),
             h("td", { class: "num" }, count(point.ignored)))),
@@ -115,9 +125,9 @@ function renderTraffic(container: HTMLElement, { traffic }: Overview, toggle: ()
       : columnChart({
           id: "traffic",
           label: "Leituras aceitas e ignoradas ao longo do tempo",
-          stacked: true,
+          area: true,
           series: [{ label: "Aceitas", tone: "accent" }, { label: "Ignoradas pelo filtro", tone: "neutral" }],
-          columns: traffic.points.map(point => ({
+          columns: points.map(point => ({
             tick: time(point.at), title: time(point.at), values: [point.accepted, point.ignored],
           })),
         })),
@@ -132,31 +142,34 @@ function renderInsights(container: HTMLElement, insights: Insight[], now: string
       active.length === 0
         ? empty("check", "Tudo normal por aqui", "A plataforma compara cada antena, tag e zona com o próprio histórico e avisa quando algo foge do padrão.", null, true)
         : h("div", { class: "mini-list" }, ...active.slice(0, MAX_INSIGHTS).map(insight => h("div", { class: "mini" },
+            severityTile(insight.finding.severity),
             h("div", { class: "grow" },
               h("a", { class: "mini-title", href: "#/insights", title: insight.finding.title }, insight.finding.title),
-              h("div", { class: "mini-meta" }, ago(insight.raisedAt, now))),
-            severityBadge(insight.finding.severity))))),
+              h("div", { class: "mini-meta" }, ago(insight.raisedAt, now))))))),
   ]);
 }
 
-function renderActivity(container: HTMLElement, analytics: Analytics): void {
-  mount(container, analytics, () => {
-    const peak = analytics.peakHour;
-    const body: Child = analytics.zones.length === 0
-      ? empty("tag", "Nenhuma entrada ainda", "O resumo aparece assim que a primeira tag for confirmada.", null, true)
-      : table([
-          { label: "Zona" }, { label: "Chegadas", numeric: true },
-          { label: "Permanência", numeric: true }, { label: "90% até", numeric: true },
-        ], analytics.zones.map(zone => h("tr", {},
-          h("td", { class: "nowrap" }, zone.zone),
-          h("td", { class: "num" }, count(zone.arrivals)),
-          h("td", { class: "num" }, duration(zone.medianDwellSeconds)),
-          h("td", { class: "num" }, duration(zone.p90DwellSeconds)))), "Atividade por zona");
+/** Os últimos eventos, na frase de quem está olhando. */
+function renderFeed(container: HTMLElement, events: PlatformEvent[], now: string): void {
+  const known = new Set([...container.querySelectorAll<HTMLElement>("[data-event]")].map(item => item.dataset["event"]));
 
-    return [panel("Últimas 24 horas",
-      peak && `${plural(analytics.entries, "entrada", "entradas")}, com pico às ${hour(peak.hour)}`,
-      [h("a", { class: "small", href: "#/relatorios/movimento" }, "Ver relatório")], body)];
-  });
+  mount(container, [events.map(event => event.id), now], () => [
+    panel("Acontecendo agora", null, [h("a", { class: "small", href: "#/eventos" }, "Ver eventos")],
+      events.length === 0
+        ? empty("list", "Nenhum evento ainda", "Entradas, mudanças de zona e saídas aparecem aqui.", null, true)
+        : h("ol", { class: "feed" }, ...events.map(event => h("li", {
+            "data-event": event.id, class: known.size > 0 && !known.has(event.id) ? "is-new" : undefined,
+          }, eventIcon(event.type),
+            h("div", { class: "grow" },
+              h("div", { class: "feed-title" }, event.tag ? epcLink(event.tag.epc, true) : (event.insight?.title ?? event.readerId ?? "–")),
+              h("div", { class: "mini-meta" }, describeEvent(event))),
+            h("span", { class: "mini-meta" }, ago(event.occurredAt, now)))))),
+  ]);
+}
+
+/** Na mudança de zona, as duas zonas já contam a história. */
+function describeEvent(event: PlatformEvent): string {
+  return event.type === "tag.moved" ? place(event) : [eventType(event.type), event.zone].filter(Boolean).join(" · ");
 }
 
 const READER_STATES: Record<ReaderState, { tone: Tone; label: string }> = {
@@ -178,20 +191,19 @@ function renderReaders(container: HTMLElement, { readers, antennas, now }: Overv
 
 function readerPanel(reader: ReaderStatus, antennas: AntennaHealth[], now: string): HTMLElement {
   const rows = antennas.map(antenna => h("tr", {},
-    h("td", { class: "nowrap" }, `Antena ${antenna.antenna}`),
-    h("td", {}, antenna.zone),
+    h("td", { class: "nowrap" }, h("b", {}, `Antena ${antenna.antenna}`), h("div", { class: "small muted" }, antenna.zone)),
     h("td", {}, sparkline(antenna.trend.slice(0, -1))),
     h("td", { class: "num" }, count(antenna.reads)),
-    h("td", { class: "num" }, decibels(antenna.meanRssiDbm)),
+    h("td", { class: "num" }, h("span", { class: "with-signal" }, signal(antenna.meanRssiDbm), decibels(antenna.meanRssiDbm))),
     h("td", { class: "num" }, antenna.ghostRatio === undefined ? "–" : percent(antenna.ghostRatio)),
     h("td", { class: "num" }, percent(antenna.ignoredShare)),
-    h("td", {}, ago(antenna.lastReadAt, now))));
+    h("td", { class: "nowrap" }, ago(antenna.lastReadAt, now))));
 
   return panel(reader.id, reader.source, [readerBadge(reader.state)],
     rows.length === 0
       ? h("p", { class: "muted small" }, "Nenhuma leitura deste leitor ainda.")
       : table([
-          { label: "Antena" }, { label: "Zona" }, { label: "Tendência" }, { label: "Leituras", numeric: true },
+          { label: "Antena" }, { label: "Tendência" }, { label: "Leituras", numeric: true },
           { label: "Sinal médio", numeric: true }, { label: "Fantasmas", numeric: true },
           { label: "Ignoradas", numeric: true }, { label: "Última leitura" },
         ], rows, `Antenas de ${reader.id}`));

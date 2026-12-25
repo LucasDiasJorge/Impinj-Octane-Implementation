@@ -1,6 +1,8 @@
-Copyright (c) 2019-07-29, Abbie Gonzalez (https://abbiecod.es|support@abbiecod.es),
-with Reserved Font Name OpenDyslexic.
-Copyright (c) 12/2012 - 2019
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+Copyright 2020 Braille Institute of America, Inc. (Atkinson Hyperlegible)
+Copyright 2019 The Lexend Project Authors (https://github.com/googlefonts/lexend)
+Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata)
+
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 http://scripts.sil.org/OFL

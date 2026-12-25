@@ -1,6 +1,6 @@
 import type { Params } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
-import { h, loading, mount, pageHead, type Child } from "../dom.js";
+import { h, loading, mount, partHead, type Child } from "../dom.js";
 import { LIVE_INTERVAL, type Live } from "../screen.js";
 import type { SectionName, SettingsView } from "../settings-types.js";
 import { readerBadge } from "./overview.js";
@@ -32,7 +32,7 @@ export const settingsLinks: Tab[] = [
 
 export function settingsScreen(view: HTMLElement, params: Params): Live | null {
   const tab = settingsLinks.find(link => link.path === params["secao"]) ?? settingsLinks[0]!;
-  const tabs = h("nav", { class: "st-tabs", "aria-label": "Configurações" });
+  const tabs = h("nav", { class: "subnav", "aria-label": "Configurações" });
   const body = h("div", {}, loading());
 
   const drawTabs = () => mount(tabs, settingsLinks.map(link => link.sections.some(hasDraft)), () => settingsLinks.map(link =>
@@ -41,9 +41,9 @@ export function settingsScreen(view: HTMLElement, params: Params): Live | null {
     }, link.label, link.sections.some(hasDraft) && h("span", { class: "unsaved", title: "Alterações não salvas" }, h("span", { class: "sr-only" }, "com alterações não salvas")))));
 
   drawTabs();
-  view.append(h("div", { class: "page page-narrow" },
-    pageHead("Configurações", tab.lead),
-    h("div", { class: "st-tabs-row" }, tabs), body));
+  view.append(h("div", { class: "page page-settings" },
+    partHead("Configurações", tab.label, tab.lead),
+    h("div", { class: "split" }, tabs, h("div", { class: "split-body" }, body))));
   tabs.querySelector(".is-on")?.scrollIntoView({ block: "nearest", inline: "center" });
 
   if (tab.path === "aparencia") {

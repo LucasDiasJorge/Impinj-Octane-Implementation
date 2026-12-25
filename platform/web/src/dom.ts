@@ -53,6 +53,10 @@ export function s<K extends keyof SVGElementTagNameMap>(
 const EXTRA_ICONS = {
   tag: '<path d="M4 12V5.5a1.5 1.5 0 0 1 1.5-1.5H12l8 8-8 8z"/><path d="M8.5 8.5h.01"/>',
   chart: '<path d="M5 20V11M12 20V4M19 20v-6"/>',
+  enter: '<path d="M14 4h4.5a1.5 1.5 0 0 1 1.5 1.5v13a1.5 1.5 0 0 1-1.5 1.5H14M4 12h11m0 0-4-4m4 4-4 4"/>',
+  exit: '<path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10M9 12h11m0 0-4-4m4 4-4 4"/>',
+  move: '<path d="M4 8h15m0 0-3.5-3.5M19 8l-3.5 3.5M20 16H5m0 0 3.5-3.5M5 16l3.5 3.5"/>',
+  waves: '<circle cx="12" cy="12" r="1.5"/><path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.7 18.3a9 9 0 0 1 0-12.6M18.3 5.7a9 9 0 0 1 0 12.6"/>',
 };
 
 export type Icon = IconName | keyof typeof EXTRA_ICONS;
@@ -105,6 +109,13 @@ export function pageHead(title: string, lead: Child, ...actions: Child[]): HTMLE
     actions.some(Boolean) && h("div", { class: "row row-wrap" }, ...actions));
 }
 
+/** Título de uma parte (um relatório, uma seção das configurações), com a área dela em cima. */
+export function partHead(area: string, title: string, lead: string): HTMLElement {
+  const head = pageHead(title, lead);
+  head.firstElementChild?.prepend(h("p", { class: "crumb" }, area));
+  return head;
+}
+
 export function panel(title: string, hint: Child, actions: Child[], ...body: Child[]): HTMLElement {
   return h("section", { class: "panel" },
     h("div", { class: "panel-head" },
@@ -118,8 +129,19 @@ export function empty(name: Icon, title: string, hint: string, action?: Child, s
     h("div", { class: "empty-icon" }, icon(name)), h("h3", {}, title), h("p", { class: "muted" }, hint), action);
 }
 
+/** Blocos no lugar do conteúdo que vem: a tela não pula quando ele chega. */
 export function loading(): HTMLElement {
-  return h("div", { class: "loading", role: "status" }, h("span", { class: "spinner" }), "Carregando…");
+  return h("div", { class: "skeleton", role: "status" }, h("span", { class: "sr-only" }, "Carregando"), h("i", {}), h("i", {}), h("i", {}));
+}
+
+/** Busca com ícone. A tecla / leva até ela (ver main.ts). */
+export function searchBox(placeholder: string, label: string, value: string, onInput: (value: string) => void, props: Props = {}): HTMLElement {
+  const input = h("input", {
+    type: "search", placeholder, "aria-label": label, autocomplete: "off", spellcheck: "false", "aria-keyshortcuts": "/", ...props,
+    oninput: () => onInput(input.value),
+  });
+  input.value = value;
+  return h("div", { class: "search" }, icon("search"), input, h("kbd", { "aria-hidden": "true" }, "/"));
 }
 
 export type Tone = "ok" | "warn" | "danger" | "accent" | "idle";
@@ -153,10 +175,10 @@ export function table(headers: Header[], rows: HTMLTableRowElement[], label: str
       h("tbody", {}, ...rows)));
 }
 
-export function kpi(label: string, value: Child, note: Child, trend: "" | "up" | "down" = ""): HTMLElement {
+export function kpi(label: string, value: Child, note: Child, trend: "" | "up" | "down" = "", chart?: Child): HTMLElement {
   return h("div", { class: `wk-kpi${trend ? ` is-${trend}` : ""}` },
     h("span", { class: "wk-kpi-label" }, label),
-    h("span", { class: "wk-kpi-value" }, value),
+    h("span", { class: "wk-kpi-value" }, h("span", {}, value), chart),
     h("span", { class: "wk-kpi-sub" }, note));
 }
 

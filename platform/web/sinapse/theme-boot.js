@@ -16,7 +16,7 @@
         if (theme === 'sepia')
             root.dataset.tone = 'sepia';
         const font = query.get('font') || localStorage.getItem('sinapse:font') || '';
-        root.dataset.font = ['atkinson', 'lexend', 'literata', 'system'].includes(font) ? font : 'opendyslexic';
+        root.dataset.font = ['atkinson', 'lexend', 'literata', 'system'].includes(font) ? font : 'geist';
         if (localStorage.getItem('sinapse:backdrop') === 'mica')
             root.dataset.backdrop = 'mica';
         const accent = JSON.parse(localStorage.getItem('sinapse:accent') || 'null');
@@ -25,8 +25,8 @@
             root.style.setProperty(name, value);
     }
     catch {
-        // Primeira abertura (ou sem localStorage): ficam os padrões do CSS — escuro, OpenDyslexic, azul.
+        // Primeira abertura (ou sem localStorage): ficam os padrões do CSS — escuro, Geist, azul.
         root.dataset.theme ||= 'dark';
-        root.dataset.font ||= 'opendyslexic';
+        root.dataset.font ||= 'geist';
     }
 })();

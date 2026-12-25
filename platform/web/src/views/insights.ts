@@ -1,6 +1,6 @@
 import { toast } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
-import { badge, button, empty, h, loading, mount, pageHead, pills, run, table, type Tone } from "../dom.js";
+import { badge, button, empty, h, icon, loading, mount, pageHead, pills, run, table, type Icon, type Tone } from "../dom.js";
 import { ago, dateTime, insightKind, plural } from "../format.js";
 import { LIVE_INTERVAL, type Live } from "../screen.js";
 import type { Insight, InsightSeverity, InsightStatus } from "../types.js";
@@ -28,6 +28,14 @@ export function statusLabel(status: InsightStatus): string {
 
 export function severityBadge(severity: InsightSeverity): HTMLElement {
   return badge(SEVERITY[severity].tone, SEVERITY[severity].label);
+}
+
+const SEVERITY_ICON: Record<InsightSeverity, Icon> = { critical: "alert", warning: "alert", info: "bulb" };
+
+/** A gravidade num bloco com ícone; o nome vai junto para quem não vê a cor. */
+export function severityTile(severity: InsightSeverity): HTMLElement {
+  return h("span", { class: `tile is-${SEVERITY[severity].tone}`, title: SEVERITY[severity].label },
+    icon(SEVERITY_ICON[severity]), h("span", { class: "sr-only" }, SEVERITY[severity].label));
 }
 
 export function statusBadge(status: InsightStatus): HTMLElement {
@@ -89,17 +97,18 @@ function insightCard({ id, finding, raisedAt }: Insight, now: string, refresh: (
   });
 
   return h("article", { class: "panel insight" },
-    h("div", { class: "row row-wrap" }, severityBadge(finding.severity),
-      h("span", { class: "small muted" }, `${insightKind(finding.kind)}, ${ago(raisedAt, now)}`)),
-    h("h2", {}, finding.title),
-    h("p", {}, finding.message),
-    h("p", { class: "muted" }, h("b", {}, "O que fazer: "), finding.recommendation),
-    h("div", { class: "row row-wrap" },
-      finding.suggestedRule && button("Aplicar regra sugerida",
-        act(() => api.applyInsight(id), "Regra criada. Ela já está valendo."), { "data-key": `apply-${id}` }),
-      button("Silenciar", act(() => api.dismissInsight(id), "Insight silenciado por um tempo."), {
-        class: "btn btn-ghost", "data-key": `dismiss-${id}`, title: "Some da lista e só volta se o problema continuar depois do prazo",
-      })));
+    severityTile(finding.severity),
+    h("div", { class: "insight-body" },
+      h("div", { class: "insight-meta" }, severityBadge(finding.severity), h("span", {}, insightKind(finding.kind)), h("span", {}, ago(raisedAt, now))),
+      h("h2", {}, finding.title),
+      h("p", {}, finding.message),
+      h("p", { class: "advice" }, h("b", {}, "O que fazer: "), finding.recommendation),
+      h("div", { class: "row row-wrap" },
+        finding.suggestedRule && button("Aplicar regra sugerida",
+          act(() => api.applyInsight(id), "Regra criada. Ela já está valendo."), { "data-key": `apply-${id}` }),
+        button("Silenciar", act(() => api.dismissInsight(id), "Insight silenciado por um tempo."), {
+          class: "btn btn-ghost", "data-key": `dismiss-${id}`, title: "Some da lista e só volta se o problema continuar depois do prazo",
+        }))));
 }
 
 function renderClosed(insights: Insight[]): HTMLElement[] {

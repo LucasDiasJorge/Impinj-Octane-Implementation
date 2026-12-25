@@ -5,15 +5,13 @@
 
    Linguagem visual: neutros sem matiz (como o macOS) + UMA cor de destaque (a do Windows) +
    cores de sistema da Apple para estados + estrutura de navegação do Windows 11.
-   Fonte padrão: OpenDyslexic (feita para leitura com dislexia). Sem caixa-alta em palavras inteiras.
+   Fonte padrão: Geist. Sem caixa-alta em palavras inteiras.
    ========================================================================== */
 
 /* ---------- fonte ---------- */
-/* OpenDyslexic (SIL OFL 1.1, ver fonts/OFL.txt). Só Regular e Bold: pesos até 500 usam a Regular, 600+ a Bold. */
-@font-face { font-family: 'OpenDyslexic'; src: url('fonts/OpenDyslexic-Regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: block; }
-@font-face { font-family: 'OpenDyslexic'; src: url('fonts/OpenDyslexic-Bold.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: block; }
-@font-face { font-family: 'OpenDyslexic'; src: url('fonts/OpenDyslexic-Italic.woff2') format('woff2'); font-weight: 400; font-style: italic; font-display: block; }
-@font-face { font-family: 'OpenDyslexic'; src: url('fonts/OpenDyslexic-BoldItalic.woff2') format('woff2'); font-weight: 700; font-style: italic; font-display: block; }
+/* Geist e Geist Mono (SIL OFL 1.1, ver fonts/OFL.txt): um arquivo variável cada, todos os pesos. */
+@font-face { font-family: 'Geist'; src: url('fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: block; }
+@font-face { font-family: 'Geist Mono'; src: url('fonts/GeistMono-Variable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: block; }
 
 /* Outras fontes do kit (SIL OFL 1.1, ver fonts/NOTICE.txt): Atkinson Hyperlegible, Lexend e Literata. */
 @font-face { font-family: 'Atkinson Hyperlegible'; src: url('fonts/AtkinsonHyperlegible-Regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
@@ -69,10 +67,9 @@
   --shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 14px 36px rgba(0, 0, 0, 0.45);
   --shadow-card: none;
   /* tipografia */
-  --font-text: 'OpenDyslexic';
+  --font-text: 'Geist';
   --font: var(--font-text), system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-size-adjust: 0.5;   /* OpenDyslexic é grande: iguala a altura-x à da fonte do sistema */
-  --mono: ui-monospace, 'Cascadia Mono', 'Cascadia Code', Consolas, monospace;
+  --mono: 'Geist Mono', ui-monospace, 'Cascadia Mono', 'Cascadia Code', Consolas, monospace;
   /* tokens no estilo WinUI (barra lateral, barra de título, cartões de rodapé) */
   --subtle-hover: rgb(255 255 255 / 0.061);
   --subtle-press: rgb(255 255 255 / 0.042);
@@ -137,15 +134,14 @@
   --glass: rgba(251, 251, 253, 0.9);
 }
 
-/* Fonte normal do sistema (Configurações → Aparência), no lugar da OpenDyslexic. */
+/* Fonte do sistema (Configurações → Aparência), no lugar da Geist. */
 :root[data-font='system'] {
   --font-text: 'Segoe UI Variable Text', 'Segoe UI';
-  --font-size-adjust: none;
 }
-/* Outras fontes de leitura: sem o ajuste de altura-x (só a OpenDyslexic é grande demais). */
-:root[data-font='atkinson'] { --font-text: 'Atkinson Hyperlegible'; --font-size-adjust: none; }
-:root[data-font='lexend'] { --font-text: 'Lexend'; --font-size-adjust: none; }
-:root[data-font='literata'] { --font-text: 'Literata'; --font: var(--font-text), Georgia, 'Times New Roman', serif; --font-size-adjust: none; }
+/* Outras fontes de leitura. */
+:root[data-font='atkinson'] { --font-text: 'Atkinson Hyperlegible'; }
+:root[data-font='lexend'] { --font-text: 'Lexend'; }
+:root[data-font='literata'] { --font-text: 'Literata'; --font: var(--font-text), Georgia, 'Times New Roman', serif; }
 
 /* ---------- tema sépia ---------- */
 /* O meio-termo entre o claro e o escuro: bege amarelado e marrom, que cansa menos os olhos. É o tema claro
@@ -214,7 +210,6 @@ html, body {
   background: var(--bg);
   color: var(--text);
   font: 14px/1.5 var(--font);
-  font-size-adjust: var(--font-size-adjust);
   font-variant-emoji: text;
 }
 ::selection { background: color-mix(in srgb, var(--accent) 38%, transparent); }

@@ -249,7 +249,7 @@ export function createScene(host, { motion = true, label = '' } = {}) {
         drawLinks();
         frame = requestAnimationFrame(tick);
     }
-    // A fonte (OpenDyslexic é larga) pode terminar de carregar depois do primeiro desenho: mede tudo de novo.
+    // A fonte pode terminar de carregar depois do primeiro desenho: mede tudo de novo.
     const refit = () => { for (const s of nodes.values()) {
         s.w = s.baseW;
         s.group.innerHTML = nodeInner(s.data, s.w, s.h);

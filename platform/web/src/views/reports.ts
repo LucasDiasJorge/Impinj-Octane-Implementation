@@ -1,6 +1,6 @@
 import type { Params } from "../../sinapse/sinapse.js";
 import { api, type ReportQuery } from "../api.js";
-import { append, empty, h, loading, mount, pageHead, pills, type Child } from "../dom.js";
+import { append, empty, h, loading, mount, partHead, pills, type Child } from "../dom.js";
 import { field, textInput } from "../fields.js";
 import { fullMoment } from "../format.js";
 import { describe, fileSuffix, loadSelection, presets, resolve, saveSelection, toLocalInput, type Preset } from "../period.js";
@@ -27,18 +27,19 @@ export function reportScreen(view: HTMLElement, params: Params): Live {
   const report = reportLinks.find(link => link.path === params["nome"]) ?? reportLinks[0]!;
   const selection = loadSelection();
   const toolbar = h("div", { class: "toolbar" });
-  const summary = h("p", { class: "small muted" });
+  const summary = h("p", { class: "summary" });
   const body = h("div", {}, loading());
 
   view.append(h("div", { class: "page" },
-    pageHead("Relatórios", report.lead),
-    h("div", { class: "st-tabs-row" }, h("nav", { class: "st-tabs", "aria-label": "Relatórios" }, ...reportLinks.map(link =>
-      h("a", {
-        href: `#/relatorios/${link.path}`, class: link === report ? "is-on" : undefined,
-        "aria-current": link === report ? "page" : undefined,
-      }, link.label)))),
-    toolbar, summary, body));
-  view.querySelector(".st-tabs .is-on")?.scrollIntoView({ block: "nearest", inline: "center" });
+    partHead("Relatórios", report.label, report.lead),
+    h("div", { class: "split" },
+      h("nav", { class: "subnav", "aria-label": "Relatórios" }, ...reportLinks.map(link =>
+        h("a", {
+          href: `#/relatorios/${link.path}`, class: link === report ? "is-on" : undefined,
+          "aria-current": link === report ? "page" : undefined,
+        }, link.label))),
+      h("div", { class: "split-body" }, toolbar, summary, body))));
+  view.querySelector(".subnav .is-on")?.scrollIntoView({ block: "nearest", inline: "center" });
 
   let request = 0;
   const refresh = async () => {

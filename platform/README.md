@@ -2,7 +2,7 @@
 
 Plataforma de leituras RFID em cima do Octane SDK. Fica entre os leitores Impinj e a sua API: recebe milhares de leituras cruas, descarta o que não interessa e entrega só o que aconteceu de fato (tag entrou, mudou de zona, saiu).
 
-![Painel com tráfego, insights e resumo do dia](docs/painel.png)
+![Painel com as tags em cada zona, o tráfego e o que pede atenção](docs/painel.png)
 
 Na demonstração simulada, 99% das leituras são eliminadas antes de chegar na API externa.
 
@@ -65,14 +65,14 @@ Um nome de configuração escrito errado impede a plataforma de subir e aparece 
 
 | Tela | O que tem |
 |------|-----------|
-| Painel | Tráfego ao vivo, o que pede atenção, resumo de 24 horas e situação de cada antena |
+| Painel | As tags em cada zona agora, tráfego ao vivo, o que pede atenção, últimos eventos e situação de cada antena |
 | Insights | O que a plataforma percebeu e o que fazer, com regra sugerida |
 | Relatórios | Nove relatórios, com período livre, comparação com o período anterior, tabela e CSV |
-| Tags presentes, Eventos | O que está no local agora e o histórico, com a ficha de cada tag |
+| Tags presentes, Eventos | O que está no local agora e o histórico. Clicar em uma tag abre a ficha e o percurso dela, com atalho para criar uma regra |
 | Filtro de ignore | Regras, com prévia do que cada uma pegaria |
 | Configurações | Tudo o que a operação costuma mudar, e a aparência do painel |
 
-`Ctrl+K` abre a busca de telas e ações.
+`Ctrl+K` abre a busca de telas e ações, e `/` vai para a busca da tela.
 
 ### Relatórios
 
@@ -116,7 +116,7 @@ leitor ─► fila ─► filtro de ignore ─► presença ─► eventos ─�
 |-------|-----------|
 | `src/Rfid.Platform.Core` | O motor: filtro, presença, decodificação de EPC, insights. Não depende do SDK |
 | `src/Rfid.Platform.Host` | Leitores (via `Impinj.Helpers`), SQLite, entrega e API HTTP |
-| `web` | Painel em HTML, CSS e TypeScript, sem framework. O visual é o [Sinapse UI](web/sinapse/README.md), copiado em `web/sinapse` |
+| `web` | Painel em HTML, CSS e TypeScript, sem framework. A base é o [Sinapse UI](web/sinapse/README.md), copiado em `web/sinapse`; as cores e o visual próprio ficam em `web/public` |
 | `tests` | Testes do motor, da entrega e da API |
 
 ### Filtro de ignore

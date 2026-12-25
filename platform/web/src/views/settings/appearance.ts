@@ -10,14 +10,24 @@ const THEMES: { value: Theme; label: string }[] = [
 ];
 
 const FONT_NAMES: Record<Font, string> = {
-  opendyslexic: "OpenDyslexic (padrão)",
+  geist: "Geist (padrão)",
   atkinson: "Atkinson Hyperlegible",
   lexend: "Lexend",
-  literata: "Literata",
+  literata: "Literata, com serifa",
   system: "Fonte do sistema",
 };
 
-const DEFAULT_ACCENT = "#0078d4";
+const DEFAULT_ACCENT = "#3a66f5";
+
+/** A primeira é a do painel: escolhê-la volta ao padrão, com o tom próprio de cada tema. */
+const ACCENTS = [
+  { color: DEFAULT_ACCENT, label: "Cobalto (padrão)" },
+  { color: "#0b8f86", label: "Petróleo" },
+  { color: "#8b5cf6", label: "Violeta" },
+  { color: "#c2417c", label: "Magenta" },
+  { color: "#b45f2b", label: "Cobre" },
+  { color: "#64748b", label: "Ardósia" },
+];
 
 function saved(name: string): string | null {
   try {
@@ -34,19 +44,52 @@ export function appearancePanel(): HTMLElement {
 
   const draw = () => {
     const accent = (JSON.parse(saved("accent") ?? "null") as { base?: string } | null)?.base ?? DEFAULT_ACCENT;
-    const color = h("input", { type: "color", oninput: () => applyAccent(color.value) });
+    const custom = !ACCENTS.some(item => item.color === accent);
+    const color = h("input", {
+      type: "color", title: "Outra cor", "aria-label": "Outra cor", class: custom ? "is-on" : undefined, "data-key": "accent-custom",
+      oninput: () => applyAccent(color.value), onchange: draw,
+    });
     color.value = accent;
 
-    replace(holder, [panel("Aparência", "Vale na hora, só neste navegador.", [],
-      h("div", { class: "field-grid" },
-        field({ label: "Tema" }, select<Theme>((saved("theme") as Theme | null) ?? "dark", THEMES, value => applyTheme(value))),
-        field({ label: "Fonte", hint: "A OpenDyslexic foi desenhada para facilitar a leitura com dislexia." },
-          select<Font>((root.dataset["font"] as Font | undefined) ?? "opendyslexic", FONTS.map(font => ({ value: font, label: FONT_NAMES[font] })), value => applyFont(value))),
-        field({ label: "Cor de destaque" }, h("div", { class: "row" }, color,
-          button("Voltar ao azul", () => { applyAccent(null); draw(); }, { class: "btn btn-ghost btn-sm" })))),
-      check("Fundo translúcido, com um toque da cor de destaque", root.dataset["backdrop"] === "mica", checked => applyBackdrop(checked)))]);
+    replace(holder, [
+      panel("Tema", "Vale na hora, só neste navegador.", [], themes(), backdrop()),
+      panel("Cor de destaque", "Botões, gráficos e links. O tom se ajusta para continuar legível em cada tema.", [],
+        h("div", { class: "swatches" }, ...ACCENTS.map((item, index) => button("", () => {
+          applyAccent(index === 0 ? null : item.color);
+          draw();
+        }, {
+          class: item.color === accent ? "accent-swatch is-on" : "accent-swatch", style: `--swatch: ${item.color}`,
+          title: item.label, "aria-label": item.label, "aria-pressed": String(item.color === accent), "data-key": `accent-${index}`,
+        })), color)),
+      panel("Fonte", null, [],
+        field({ label: "Fonte do painel" }, select<Font>((root.dataset["font"] as Font | undefined) ?? "geist",
+          FONTS.map(font => ({ value: font, label: FONT_NAMES[font] })), value => applyFont(value), { class: "font-select" }))),
+    ]);
   };
 
   draw();
   return holder;
+}
+
+function backdrop(): HTMLElement {
+  return check("Fundo translúcido, com um toque da cor de destaque",
+    document.documentElement.dataset["backdrop"] === "mica", checked => applyBackdrop(checked));
+}
+
+/** Cada opção é uma miniatura do painel no próprio tema. */
+function themes(): HTMLElement {
+  const current = (saved("theme") as Theme | null) ?? "dark";
+  const group = h("div", { class: "themes", role: "radiogroup", "aria-label": "Tema" });
+
+  for (const { value, label } of THEMES) {
+    const input = h("input", {
+      type: "radio", name: "theme", value, "data-key": `theme-${value}`,
+      onchange: () => applyTheme(value),
+    });
+    input.checked = value === current;
+    group.append(h("label", { class: "theme" }, input,
+      h("span", { class: `theme-preview is-${value}`, "aria-hidden": "true" }, h("i", {}), h("i", {}), h("i", {}), h("i", {})),
+      h("span", { class: "theme-name" }, label)));
+  }
+  return group;
 }

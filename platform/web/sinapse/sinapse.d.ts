@@ -10,8 +10,8 @@ interface SaveOption {
 }
 /** 'dark' | 'light' | 'sepia' | 'system'. save: false aplica só nesta abertura (sem lembrar). A sépia é o claro com data-tone="sepia". */
 export declare function applyTheme(theme?: Theme, { save }?: SaveOption): void;
-/** As fontes do kit: 'opendyslexic' (padrão), 'atkinson' (Atkinson Hyperlegible), 'lexend', 'literata' (serifada) e 'system'. */
-export declare const FONTS: readonly ['opendyslexic', 'atkinson', 'lexend', 'literata', 'system'];
+/** As fontes do kit: 'geist' (padrão), 'atkinson' (Atkinson Hyperlegible), 'lexend', 'literata' (serifada) e 'system'. */
+export declare const FONTS: readonly ['geist', 'atkinson', 'lexend', 'literata', 'system'];
 export type Font = (typeof FONTS)[number];
 export declare const fontOf: (font: string | null | undefined) => Font;
 export declare function applyFont(font?: string): void;

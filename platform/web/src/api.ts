@@ -80,8 +80,8 @@ export const api = {
   analytics: (hours: number) => request<Analytics>("GET", `/analytics?hours=${hours}`),
   tags: () => request<TagView[]>("GET", "/tags"),
   tag: (epc: string) => request<TagDetail>("GET", `/tags/${encodeURIComponent(epc)}`),
-  events: (type: string, epc: string) => {
-    const parameters = new URLSearchParams({ latest: "true", limit: "100", ...(type && { type }), ...(epc && { epc }) });
+  events: (type: string, epc: string, limit = 100) => {
+    const parameters = new URLSearchParams({ latest: "true", limit: String(limit), ...(type && { type }), ...(epc && { epc }) });
     return request<EventPage>("GET", `/events?${parameters}`);
   },
   insights: () => request<Insight[]>("GET", "/insights"),

@@ -1,11 +1,12 @@
 # Sinapse UI
 
-Cópia do kit de interface do [Sinapse](https://github.com/LucasDiasJorge/Sinapse) (`.claude/skills/sinapse-ui`, licença MIT em `LICENSE.txt`). As fontes têm licença própria, em `fonts/OFL.txt` e `fonts/NOTICE.txt`.
+Cópia do kit de interface do [Sinapse](https://github.com/LucasDiasJorge/Sinapse) (`.claude/skills/sinapse-ui`, licença MIT em `LICENSE.txt`). O painel usa dele o roteador, os diálogos, a paleta de comandos, os avisos e as peças de base. As fontes têm licença própria, em `fonts/OFL.txt` e `fonts/NOTICE.txt`.
 
-Não edite estes arquivos: os estilos do painel ficam em `../public/app.css`. Para atualizar, rode o script do kit a partir de um clone do Sinapse, com o caminho desta plataforma no lugar de `<plataforma>`:
+O visual do painel é próprio e vem por cima do kit: cores e formas em `../public/theme.css`, casca e telas em `../public/app.css`. Mude lá, não aqui.
 
-```bash
-node .claude/skills/sinapse-ui/scripts/scaffold.ts <plataforma>/web --no-template
-```
+## O que difere do original
 
-O módulo de aulas (`lesson.js`) foi deixado de fora porque o painel não o usa.
+- A OpenDyslexic saiu, e a Geist entrou no lugar como fonte padrão. Isso mexe em `sinapse.css`, `sinapse.js`, `sinapse.d.ts`, `theme-boot.js` e `fonts/`.
+- O módulo de aulas (`lesson.js`) ficou de fora, porque o painel não o usa.
+
+O script `scaffold.ts` do Sinapse copia o kit inteiro de novo e traria a OpenDyslexic de volta. Para atualizar, compare os arquivos e traga só o que interessa.

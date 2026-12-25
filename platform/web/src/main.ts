@@ -1,7 +1,7 @@
 import { applyTheme, createRouter, html, initAppearance, initShell, need, openDialog, type Command, type Params } from "../sinapse/sinapse.js";
 import { api, ApiError, hasApiKey, saveApiKey } from "./api.js";
-import { append, button, empty, h, icon, type Icon } from "./dom.js";
-import { plural, time } from "./format.js";
+import { append, button, empty, h, icon, mount, replace, type Icon } from "./dom.js";
+import { count, time } from "./format.js";
 import type { Live, Screen } from "./screen.js";
 import type { Overview } from "./types.js";
 import { eventsScreen } from "./views/events.js";
@@ -15,13 +15,33 @@ import { tagsScreen } from "./views/tags.js";
 const TICK = 1_000;
 const STATUS_INTERVAL = 10_000;
 
-const NAVIGATION: { path: string; label: string; icon: Icon; keywords?: string }[] = [
-  { path: "painel", label: "Painel", icon: "home", keywords: "início visão geral" },
-  { path: "insights", label: "Insights", icon: "bulb", keywords: "avisos alertas" },
-  { path: "relatorios", label: "Relatórios", icon: "chart" },
-  { path: "tags", label: "Tags presentes", icon: "tag", keywords: "epc gtin" },
-  { path: "eventos", label: "Eventos", icon: "list", keywords: "log histórico" },
-  { path: "filtro", label: "Filtro de ignore", icon: "filter", keywords: "regras" },
+interface NavItem {
+  path: string;
+  label: string;
+  icon: Icon;
+  keywords?: string;
+}
+
+const NAVIGATION: { title: string; items: NavItem[] }[] = [
+  {
+    title: "Ao vivo", items: [
+      { path: "painel", label: "Painel", icon: "home", keywords: "início visão geral" },
+      { path: "tags", label: "Tags presentes", icon: "tag", keywords: "epc gtin" },
+      { path: "eventos", label: "Eventos", icon: "list", keywords: "log histórico" },
+    ],
+  },
+  {
+    title: "Análise", items: [
+      { path: "insights", label: "Insights", icon: "bulb", keywords: "avisos alertas" },
+      { path: "relatorios", label: "Relatórios", icon: "chart" },
+    ],
+  },
+  {
+    title: "Controle", items: [
+      { path: "filtro", label: "Filtro de ignore", icon: "filter", keywords: "regras" },
+      { path: "configuracoes", label: "Configurações", icon: "settings", keywords: "ajustes" },
+    ],
+  },
 ];
 
 const view = need("#view");
@@ -89,18 +109,26 @@ async function updateStatus(): Promise<void> {
 
   need("#site").textContent = overview.site;
   need("#nav [data-route=insights] em").textContent = active > 0 ? String(active) : "";
-  describeConnection(overview);
+  setConnection("is-ok", "Ao vivo", `Atualizado às ${time(overview.now)}`);
+  drawHealth(overview);
 }
 
-function describeConnection({ readers, now }: Overview): void {
-  const offline = readers.filter(reader => reader.state === "offline").length;
-  const detail = `Atualizado às ${time(now)}`;
+/** O que precisa estar de pé para tudo funcionar, à vista em qualquer tela. */
+function drawHealth({ readers, delivery }: Overview): void {
+  const online = readers.filter(reader => reader.state === "online").length;
+  const readersState = readers.length === 0 ? "" : online === readers.length ? "is-ok" : "is-warn";
+  const failing = delivery.consecutiveFailures > 0;
 
-  if (offline > 0) {
-    setConnection("is-warn", plural(offline, "leitor fora do ar", "leitores fora do ar"), detail);
-  } else {
-    setConnection("is-ok", "Ao vivo", detail);
-  }
+  mount(need("#health"), [online, readers.length, delivery.enabled, failing, delivery.pending], () => [
+    healthRow("leitores", "Leitores", readers.length === 0 ? "nenhum" : `${online} de ${readers.length} no ar`, readersState),
+    healthRow("entrega", "API externa", !delivery.enabled ? "desligada" : failing ? `${count(delivery.pending)} na fila` : "em dia",
+      !delivery.enabled ? "" : failing ? "is-danger" : "is-ok"),
+  ]);
+}
+
+function healthRow(path: string, label: string, value: string, state: string): HTMLElement {
+  return h("a", { href: `#/configuracoes/${path}`, "data-key": `health-${path}` },
+    h("span", { class: `state-dot ${state}` }), h("span", { class: "grow" }, label), h("span", { class: "health-value" }, value));
 }
 
 function setConnection(state: string, label: string, detail: string): void {
@@ -145,9 +173,9 @@ function showLocked(): void {
       button("Informar a chave", () => void askForKey("Informe a chave da API para continuar."), { class: "btn btn-primary" }))));
 }
 
-function navLink(path: string, label: string, name: Icon, counted = false): HTMLElement {
+function navLink({ path, label, icon: name }: NavItem): HTMLElement {
   return h("a", { href: `#/${path}`, "data-route": path },
-    h("span", { class: "nav-icon" }, icon(name)), h("span", { class: "nav-label" }, label), counted && h("em", {}));
+    h("span", { class: "nav-icon" }, icon(name)), h("span", { class: "nav-label" }, label), path === "insights" && h("em", {}));
 }
 
 function commands(go: (path: string) => void): Command[] {
@@ -155,7 +183,7 @@ function commands(go: (path: string) => void): Command[] {
     ({ group, label, icon: name, keywords, run: () => go(path) });
 
   return [
-    ...NAVIGATION.map(item => command("Telas", `/${item.path}`, item.label,
+    ...NAVIGATION.flatMap(group => group.items).map(item => command("Telas", `/${item.path}`, item.label,
       item.icon === "chart" ? "graph" : item.icon === "tag" ? "grid" : item.icon, item.keywords)),
     command("Ações", "/filtro/nova", "Nova regra do filtro", "plus", "ignorar tag"),
     { group: "Ações", label: "Alternar tema claro e escuro", icon: "sun", keywords: "aparência", run: toggleTheme },
@@ -168,14 +196,55 @@ function toggleTheme(): void {
   applyTheme(document.documentElement.dataset["theme"] === "light" ? "dark" : "light");
 }
 
+/** O botão mostra para onde vai, e acompanha a troca feita em Configurações ou na paleta. */
+function setupThemeButton(): void {
+  const toggle = need("#toggle-theme");
+  const draw = () => {
+    const light = document.documentElement.dataset["theme"] === "light";
+    toggle.title = light ? "Usar o tema escuro" : "Usar o tema claro";
+    toggle.setAttribute("aria-label", toggle.title);
+    replace(toggle, [icon(light ? "moon" : "sun")]);
+  };
+  draw();
+  toggle.addEventListener("click", toggleTheme);
+  new MutationObserver(draw).observe(document.documentElement, { attributeFilter: ["data-theme"] });
+}
+
+/** No celular o menu é uma gaveta: tocar fora ou Esc fecha. A tecla / leva à busca da tela. */
+function setupShortcuts(): void {
+  const layout = need("#layout");
+  const close = () => layout.classList.remove("is-peek");
+
+  need("#stage").addEventListener("click", event => {
+    if (layout.classList.contains("is-peek") && !need("#toggle-sidebar").contains(event.target as Node)) {
+      event.preventDefault();
+      close();
+    }
+  }, true);
+
+  window.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      close();
+    }
+    const typing = event.target instanceof Element && event.target.closest("input, textarea, select, dialog, .palette");
+    const search = view.querySelector<HTMLInputElement>("input[type=search]");
+    if (event.key === "/" && !typing && !event.ctrlKey && !event.metaKey && !event.altKey && search) {
+      event.preventDefault();
+      search.focus();
+      search.select();
+    }
+  });
+}
+
 function setup(): void {
   initAppearance();
-  append(need("#nav-back"), [icon("back")]);
-  append(need("#nav-forward"), [icon("forward")]);
-  append(need(".cc-icon"), [icon("search")]);
-  need("#quick-add").prepend(h("span", { class: "nav-icon" }, icon("plus")));
-  need("#nav").append(...NAVIGATION.map(item => navLink(item.path, item.label, item.icon, item.path === "insights")));
-  need("#nav-tools").append(navLink("configuracoes", "Configurações", "settings"));
+  append(need("#toggle-sidebar"), [icon("sidebar")]);
+  append(need(".command-icon"), [icon("search")]);
+  replace(need("#quick-add"), [icon("plus"), h("span", { class: "quick-label" }, "Nova regra")]);
+  need("#nav").append(...NAVIGATION.map(({ title, items }) =>
+    h("div", { class: "nav-group", role: "group", "aria-label": title }, h("span", { class: "nav-title", "aria-hidden": "true" }, title), ...items.map(navLink))));
+  setupThemeButton();
+  setupShortcuts();
 
   const router = createRouter(view, {
     "/": show(overviewScreen),

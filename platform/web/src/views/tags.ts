@@ -1,6 +1,7 @@
-import { normalizeText } from "../../sinapse/sinapse.js";
+import { need, normalizeText } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
-import { button, empty, h, loading, mount, pageHead, pills, table } from "../dom.js";
+import { signal } from "../charts.js";
+import { button, empty, h, loading, mount, pageHead, pills, searchBox, table } from "../dom.js";
 import { count, decibels, percent, plural, since } from "../format.js";
 import { LIVE_INTERVAL, type Live } from "../screen.js";
 import type { TagView } from "../types.js";
@@ -11,6 +12,12 @@ const PAGE = 100;
 let query = "";
 let zone = "";
 
+/** A próxima abertura da tela já vem com esta zona escolhida. */
+export function openZone(name: string): void {
+  query = "";
+  zone = name;
+}
+
 export function tagsScreen(view: HTMLElement): Live {
   let tags: TagView[] = [];
   let limit = PAGE;
@@ -18,15 +25,11 @@ export function tagsScreen(view: HTMLElement): Live {
   const lead = h("span", {}, "Carregando…");
   const zones = h("div", { class: "toolbar-row" });
   const list = h("div", {}, loading());
-  const search = h("input", {
-    type: "search", placeholder: "Buscar por EPC, GTIN ou zona", "aria-label": "Buscar tag", autocomplete: "off", spellcheck: "false",
-    oninput: () => {
-      query = search.value;
-      limit = PAGE;
-      draw();
-    },
+  const search = searchBox("Buscar por EPC, GTIN ou zona", "Buscar tag", query, value => {
+    query = value;
+    limit = PAGE;
+    draw();
   });
-  search.value = query;
 
   view.append(h("div", { class: "page" },
     pageHead("Tags presentes", lead),
@@ -36,7 +39,7 @@ export function tagsScreen(view: HTMLElement): Live {
   const clear = () => {
     query = "";
     zone = "";
-    search.value = "";
+    need<HTMLInputElement>("input", search).value = "";
     draw();
   };
 
@@ -86,7 +89,7 @@ export function tagsScreen(view: HTMLElement): Live {
           h("td", { class: "nowrap" }, describeItem(identity)),
           h("td", { class: "nowrap" }, presence.zone),
           h("td", { class: "num" }, since(presence.enteredAt, now)),
-          h("td", { class: "num" }, decibels(presence.rssiDbm)),
+          h("td", { class: "num" }, h("span", { class: "with-signal" }, signal(presence.rssiDbm), decibels(presence.rssiDbm))),
           h("td", { class: "num" }, count(presence.readCount)),
           h("td", { class: "num" }, percent(presence.confidence)))), "Tags presentes"),
         matches.length > visible.length && h("div", { class: "center" },

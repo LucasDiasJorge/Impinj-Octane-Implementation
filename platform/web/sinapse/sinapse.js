@@ -39,10 +39,10 @@ export function applyTheme(theme = 'dark', { save = true } = {}) {
     if (accent)
         applyAccent(JSON.parse(accent).base, { save: false });
 }
-/** As fontes do kit: 'opendyslexic' (padrão), 'atkinson' (Atkinson Hyperlegible), 'lexend', 'literata' (serifada) e 'system'. */
-export const FONTS = ['opendyslexic', 'atkinson', 'lexend', 'literata', 'system'];
-export const fontOf = (font) => FONTS.find((f) => f === font) ?? 'opendyslexic';
-export function applyFont(font = 'opendyslexic') {
+/** As fontes do kit: 'geist' (padrão), 'atkinson' (Atkinson Hyperlegible), 'lexend', 'literata' (serifada) e 'system'. */
+export const FONTS = ['geist', 'atkinson', 'lexend', 'literata', 'system'];
+export const fontOf = (font) => FONTS.find((f) => f === font) ?? 'geist';
+export function applyFont(font = 'geist') {
     document.documentElement.dataset.font = fontOf(font);
     store.set(KEY.font, fontOf(font));
 }
@@ -114,7 +114,7 @@ export function initAppearance({ theme = 'dark' } = {}) {
     if (query.get('font'))
         document.documentElement.dataset.font = fontOf(query.get('font'));
     else
-        applyFont(store.get(KEY.font) || 'opendyslexic');
+        applyFont(store.get(KEY.font) || 'geist');
     if (store.get(KEY.backdrop) === 'mica')
         applyBackdrop(true);
 }

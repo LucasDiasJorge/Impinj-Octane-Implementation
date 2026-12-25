@@ -8,6 +8,14 @@ import type { IgnoreRule, RuleAction, RuleInput, RuleMatch, RulePreview, RuleVie
 
 const PREVIEW_DELAY = 400;
 
+/** EPC que veio da ficha de uma tag, para a próxima regra nova. */
+let suggestedEpc = "";
+
+export function startRule(epc: string): void {
+  suggestedEpc = epc;
+  location.hash = "#/filtro/nova";
+}
+
 export function rulesScreen(view: HTMLElement): Live {
   const notice = h("div", {});
   const list = h("div", {}, loading());
@@ -185,6 +193,11 @@ export function ruleScreen(view: HTMLElement, params: Params): null {
 
 function ruleForm(rule: IgnoreRule | null, readers: string[]): HTMLElement[] {
   const draft = toDraft(rule);
+  if (!rule && suggestedEpc) {
+    draft.epcs = suggestedEpc;
+    draft.name = `Tag ${suggestedEpc.slice(-8)}`;
+    suggestedEpc = "";
+  }
   const preview = h("div", { class: "callout callout-info", role: "status" });
   const problem = h("div", { class: "callout callout-danger", role: "alert", hidden: true });
   let timer = 0;
