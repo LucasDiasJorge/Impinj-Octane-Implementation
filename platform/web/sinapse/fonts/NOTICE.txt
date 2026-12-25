@@ -1,0 +1,9 @@
+Fontes incluídas no kit (todas sob a SIL Open Font License 1.1; o texto da licença está em OFL.txt):
+
+- OpenDyslexic ........ © Abbie Gonzalez (https://opendyslexic.org) — padrão, feita para leitura com dislexia.
+- Atkinson Hyperlegible  © Braille Institute of America, Inc. — letras bem distintas entre si, para baixa visão.
+- Lexend .............. © The Lexend Project Authors (https://github.com/googlefonts/lexend) — espaçamento pensado para leitura fluente.
+- Literata ............ © The Literata Project Authors (https://github.com/googlefonts/literata) — serifada, boa para textos longos (combina com a Sépia).
+
+Os arquivos são o subconjunto "latin" (inclui os acentos do português) no formato woff2, obtidos do pacote Fontsource.
+Podem ser embutidos e redistribuídos com o kit, sem vender as fontes isoladamente.

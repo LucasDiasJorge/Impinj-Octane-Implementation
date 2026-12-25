@@ -32,7 +32,7 @@
     o publish falha, porque publicar sem painel seria engano.
   -->
   <ItemGroup>
-    <WebSource Include="$(WebDir)src\**\*;$(WebDir)public\**\*;$(WebDir)*.json;$(WebDir)build.mjs" />
+    <WebSource Include="$(WebDir)src\**\*;$(WebDir)public\**\*;$(WebDir)sinapse\**\*;$(WebDir)*.json;$(WebDir)build.mjs" />
   </ItemGroup>
 
   <Target Name="BuildWeb" BeforeTargets="AssignTargetPaths" Condition="'$(SkipWeb)' != 'true' And '$(DesignTimeBuild)' != 'true'"

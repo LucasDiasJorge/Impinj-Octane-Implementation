@@ -2,6 +2,7 @@ const LOCALE = "pt-BR";
 
 const integer = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
 const compact = new Intl.NumberFormat(LOCALE, { notation: "compact", maximumFractionDigits: 1 });
+const upToTwo = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 2 });
 const clock = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const dayAndClock = new Intl.DateTimeFormat(LOCALE, {
   day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
@@ -9,6 +10,17 @@ const dayAndClock = new Intl.DateTimeFormat(LOCALE, {
 
 export function count(value: number): string {
   return value < 100_000 ? integer.format(value) : compact.format(value);
+}
+
+/** Número com até duas casas, como 24,5. */
+export function decimal(value: number): string {
+  return upToTwo.format(value);
+}
+
+export function bytes(value: number): string {
+  const units = ["bytes", "KB", "MB", "GB"];
+  const index = Math.min(units.length - 1, Math.floor(Math.log(Math.max(1, value)) / Math.log(1024)));
+  return `${(value / 1024 ** index).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} ${units[index]}`;
 }
 
 export function plural(value: number, one: string, many: string): string {
@@ -42,10 +54,54 @@ export function duration(seconds: number | undefined): string {
   if (seconds < 90) {
     return `${Math.round(seconds)} s`;
   }
-  if (seconds < 5400) {
-    return `${Math.round(seconds / 60)} min`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes} min`;
   }
-  return seconds < 172_800 ? `${Math.round(seconds / 3600)} h` : `${Math.round(seconds / 86_400)} dias`;
+  if (minutes < 2_880) {
+    const rest = minutes % 60;
+    return rest === 0 || minutes >= 600 ? `${Math.round(minutes / 60)} h` : `${Math.floor(minutes / 60)} h ${rest} min`;
+  }
+  return `${Math.round(minutes / 1_440)} dias`;
+}
+
+/** Limite de faixa em unidade cheia: 1 min, 4 h, 1 dia. */
+export function span(seconds: number): string {
+  if (seconds < 60) {
+    return `${seconds} s`;
+  }
+  if (seconds < 3_600) {
+    return `${count(seconds / 60)} min`;
+  }
+  return seconds < 86_400 ? `${count(seconds / 3_600)} h` : plural(seconds / 86_400, "dia", "dias");
+}
+
+export function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Rótulo de eixo: mil e milhão abreviados desde cedo, para todos terem a mesma forma. */
+export function axis(value: number): string {
+  return value < 10_000 ? integer.format(value) : compact.format(value);
+}
+
+const shortDay = new Intl.DateTimeFormat(LOCALE, { day: "2-digit", month: "2-digit" });
+const longDay = new Intl.DateTimeFormat(LOCALE, { weekday: "long", day: "numeric", month: "long" });
+const moment = new Intl.DateTimeFormat(LOCALE, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+/** Dia e mês, como 25/12. */
+export function day(iso: string): string {
+  return shortDay.format(new Date(iso));
+}
+
+/** Como "Quinta-feira, 25 de dezembro". */
+export function fullDay(iso: string): string {
+  return capitalize(longDay.format(new Date(iso)));
+}
+
+/** Data completa com hora, como 25/12/2026, 14:00. */
+export function fullMoment(iso: string): string {
+  return moment.format(new Date(iso));
 }
 
 /** Hora cheia no fuso de quem está vendo, como 14:00. */
@@ -95,3 +151,25 @@ export const eventNames = EVENTS;
 export function eventType(value: string): string {
   return EVENTS[value] ?? value;
 }
+
+const INSIGHTS: Record<string, string> = {
+  "parasite-tags": "Tag parada na passagem",
+  "foreign-tags": "Tags de outra empresa",
+  "unprogrammed-tags": "Tags não gravadas",
+  "ghost-reads": "Leituras fantasma",
+  "duplicate-epc": "EPC repetido",
+  "unstable-tags": "Tags instáveis",
+  "antenna-silent": "Antena parou de ler",
+  "antenna-weak": "Antena com sinal fraco",
+  "reader-offline": "Leitor fora do ar",
+  "clock-skew": "Relógio do leitor errado",
+  "delivery-failing": "Entrega falhando",
+  "delivery-rejected": "Eventos recusados",
+  "volume-anomaly": "Movimento fora do normal",
+};
+
+export function insightKind(value: string): string {
+  return INSIGHTS[value] ?? value;
+}
+
+export const weekdays = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"] as const;

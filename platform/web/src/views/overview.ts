@@ -1,176 +1,198 @@
+import { toast } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
-import { button, byId, emptyState, h, mount, run, table, toast } from "../dom.js";
-import { ago, count, decibels, duration, hour, percent, plural } from "../format.js";
-import { icon, type Tone } from "../icons.js";
-import type { Analytics, AntennaHealth, Insight, Overview, ReaderStatus } from "../types.js";
-import { renderTraffic, sparkline } from "./traffic-chart.js";
+import { columnChart, sparkline } from "../charts.js";
+import { badge, button, empty, h, kpi, loading, mount, pageHead, panel, run, table, type Child, type Tone } from "../dom.js";
+import { ago, count, decibels, duration, fullDay, hour, percent, plural, time } from "../format.js";
+import { LIVE_INTERVAL, type Live } from "../screen.js";
+import type { Analytics, AntennaHealth, Insight, Overview, ReaderState, ReaderStatus } from "../types.js";
+import { severityBadge } from "./insights.js";
 
-const SEVERITY: Record<Insight["finding"]["severity"], { tone: Tone; label: string }> = {
-  critical: { tone: "critical", label: "Crítico" },
-  warning: { tone: "warning", label: "Atenção" },
-  info: { tone: "info", label: "Sugestão" },
-};
+const MAX_INSIGHTS = 4;
 
-const CLOSED: Record<string, string> = { applied: "Regra aplicada", dismissed: "Silenciado", resolved: "Resolvido" };
+let showTable = false;
 
-export function renderOverview(overview: Overview, insights: Insight[], analytics: Analytics, refresh: () => void): void {
-  renderKpis(overview);
-  renderTraffic(byId("traffic"), overview.traffic);
-  renderInsights(insights, overview.now, refresh);
-  renderReaders(overview);
-  renderActivity(analytics);
+export function overviewScreen(view: HTMLElement): Live {
+  const lead = h("span", {}, fullDay(new Date().toISOString()));
+  const alerts = h("div", { role: "status" });
+  const kpis = h("div", { class: "wk-kpis" });
+  const traffic = h("div", {}, loading());
+  const insights = h("div", {});
+  const activity = h("div", {});
+  const readers = h("div", {});
+
+  view.append(h("div", { class: "page" },
+    pageHead("Painel", lead),
+    alerts, kpis, traffic,
+    h("div", { class: "wk-cols" }, insights, activity),
+    readers));
+
+  let last: Overview | null = null;
+  const drawTraffic = () => last && renderTraffic(traffic, last, () => {
+    showTable = !showTable;
+    drawTraffic();
+  });
+
+  const refresh = async () => {
+    const [overview, found, analytics] = await Promise.all([api.overview(), api.insights(), api.analytics(24)]);
+    last = overview;
+    renderAlerts(alerts, overview, refresh);
+    renderKpis(kpis, overview);
+    drawTraffic();
+    renderInsights(insights, found, overview.now);
+    renderActivity(activity, analytics);
+    renderReaders(readers, overview);
+  };
+  return { every: LIVE_INTERVAL, refresh };
 }
 
-function renderKpis({ totals, traffic, delivery, now }: Overview): void {
+/** Só o que pede ação agora; sem problema, a área some. */
+function renderAlerts(container: HTMLElement, { readers, delivery }: Overview, refresh: () => Promise<void>): void {
+  const offline = readers.filter(reader => reader.state === "offline");
+  const failing = delivery.enabled && delivery.consecutiveFailures > 0;
+
+  const retry = () => void run(async () => {
+    const { count: retried } = await api.retryRejected();
+    toast(`${plural(retried, "evento voltou", "eventos voltaram")} para a fila.`, { type: "ok" });
+    await refresh();
+  });
+
+  mount(container, [offline.map(({ id, lastError }) => [id, lastError]), failing && delivery, delivery.rejected], () => [
+    ...offline.map(reader => h("div", { class: "callout callout-danger" },
+      h("b", {}, `${reader.id} está fora do ar. `), reader.lastError ?? "", " ",
+      h("a", { href: "#/configuracoes/leitores" }, "Conferir o leitor"))),
+    failing && h("div", { class: "callout callout-danger" },
+      h("b", {}, "A API externa não está respondendo. "),
+      `${plural(delivery.pending, "evento espera", "eventos esperam")} em disco e saem quando ela voltar. ${delivery.lastError ?? ""} `,
+      h("a", { href: "#/configuracoes/entrega" }, "Conferir a entrega")),
+    delivery.rejected > 0 && h("div", { class: "callout row row-wrap" },
+      h("span", { class: "grow" }, h("b", {}, `${plural(delivery.rejected, "evento recusado", "eventos recusados")}. `),
+        "A API externa não aceitou o conteúdo. Depois de corrigir do lado dela, reenvie."),
+      button("Reenviar recusados", retry, { class: "btn btn-sm", "data-key": "retry" })),
+  ]);
+}
+
+function renderKpis(container: HTMLElement, { totals, traffic, delivery }: Overview): void {
   const complete = traffic.points.slice(0, -1);
   const lastMinute = complete.slice(-Math.max(1, Math.round(60 / traffic.bucketSeconds)));
   const perMinute = lastMinute.reduce((sum, point) => sum + point.total, 0)
     * 60 / (lastMinute.length * traffic.bucketSeconds);
   const ignoredShare = totals.reads === 0 ? 0 : totals.ignoredReads / totals.reads;
 
-  mount(byId("kpis"), [totals, perMinute, delivery], () => [
-    tile("Tags presentes", count(totals.presentTags), `${plural(totals.ghostTags, "leitura de relance descartada", "leituras de relance descartadas")}`, "hero"),
-    tile("Leituras por minuto", count(perMinute), "Média do último minuto"),
-    tile("Ruído eliminado", percent(totals.noiseReduction, 1),
+  mount(container, [totals, perMinute, delivery], () => [
+    kpi("Tags presentes", count(totals.presentTags), plural(totals.ghostTags, "relance descartado", "relances descartados")),
+    kpi("Leituras por minuto", count(perMinute), "média do último minuto"),
+    kpi("Ruído eliminado", percent(totals.noiseReduction, 1),
       `${plural(totals.reads, "leitura virou", "leituras viraram")} ${plural(totals.tagEvents, "evento", "eventos")}`),
-    tile("Ignoradas pelo filtro", percent(ignoredShare), plural(totals.ignoredReads, "leitura", "leituras")),
-    deliveryTile(delivery, now),
+    kpi("Ignoradas pelo filtro", percent(ignoredShare), plural(totals.ignoredReads, "leitura", "leituras")),
+    deliveryKpi(delivery),
   ]);
 }
 
-function tile(label: string, value: string, hint: string, modifier = ""): HTMLElement {
-  return h("div", { class: `tile ${modifier}` },
-    h("span", { class: "tile-label" }, label), h("span", { class: "tile-value" }, value), h("span", { class: "tile-hint" }, hint));
-}
-
-function deliveryTile(delivery: Overview["delivery"], now: string): HTMLElement {
-  let tone: Tone = "good";
-  let label = "Em dia";
-  let hint = `${plural(delivery.delivered, "evento entregue", "eventos entregues")}, ${count(delivery.pending)} na fila`;
-
+function deliveryKpi(delivery: Overview["delivery"]): HTMLElement {
   if (!delivery.enabled) {
-    tone = "idle";
-    label = "Desligada";
-    hint = "Configure Delivery:Url para enviar";
-  } else if (delivery.consecutiveFailures > 0) {
-    tone = "critical";
-    label = "Falhando";
-    hint = `${count(delivery.pending)} na fila. ${delivery.lastError ?? ""}`;
-  } else if (delivery.rejected > 0) {
-    tone = "warning";
-    label = plural(delivery.rejected, "recusado", "recusados");
-    hint = "A API externa não aceitou o conteúdo";
+    return kpi("Entrega à API externa", "Desligada", h("a", { href: "#/configuracoes/entrega" }, "Configurar a entrega"));
   }
-
-  const retry = delivery.rejected > 0 && button("Reenviar recusados", () => void run(async () => {
-    const { count: retried } = await api.retryRejected();
-    toast(`${plural(retried, "evento voltou", "eventos voltaram")} para a fila.`);
-  }), { class: "button quiet", "data-key": "retry" });
-
-  return h("div", { class: "tile", title: delivery.lastSuccessAt ? `Última entrega: ${ago(delivery.lastSuccessAt, now)}` : undefined },
-    h("span", { class: "tile-label" }, "Entrega à API externa"),
-    h("span", { class: "tile-value status" }, icon(tone), label),
-    h("span", { class: "tile-hint" }, hint), retry);
+  if (delivery.consecutiveFailures > 0) {
+    return kpi("Entrega à API externa", "Falhando", `${count(delivery.pending)} na fila`, "down");
+  }
+  return kpi("Entrega à API externa", "Em dia", `${plural(delivery.delivered, "entregue", "entregues")}, ${count(delivery.pending)} na fila`, "up");
 }
 
-function renderInsights(insights: Insight[], now: string, refresh: () => void): void {
+function renderTraffic(container: HTMLElement, { traffic }: Overview, toggle: () => void): void {
+  const interval = traffic.bucketSeconds === 60 ? "minuto" : `${traffic.bucketSeconds} s`;
+
+  mount(container, [traffic, showTable], () => [
+    panel("Leituras recebidas", `Por intervalo de ${interval}`, [
+      button(showTable ? "Ver gráfico" : "Ver tabela", toggle, { class: "btn btn-ghost btn-sm", "data-key": "traffic-table" }),
+    ], showTable
+      ? h("div", { class: "table-limit" }, table(
+          [{ label: "Início" }, { label: "Aceitas", numeric: true }, { label: "Ignoradas", numeric: true }],
+          traffic.points.toReversed().map(point => h("tr", {},
+            h("td", {}, time(point.at)),
+            h("td", { class: "num" }, count(point.accepted)),
+            h("td", { class: "num" }, count(point.ignored)))),
+          "Leituras por intervalo"))
+      : columnChart({
+          id: "traffic",
+          label: "Leituras aceitas e ignoradas ao longo do tempo",
+          stacked: true,
+          series: [{ label: "Aceitas", tone: "accent" }, { label: "Ignoradas pelo filtro", tone: "neutral" }],
+          columns: traffic.points.map(point => ({
+            tick: time(point.at), title: time(point.at), values: [point.accepted, point.ignored],
+          })),
+        })),
+  ]);
+}
+
+function renderInsights(container: HTMLElement, insights: Insight[], now: string): void {
   const active = insights.filter(insight => insight.status === "active");
-  const closed = insights.filter(insight => insight.status !== "active").slice(0, 5);
-  const view = [...active, ...closed].map(({ id, status, finding }) => [id, status, finding]);
 
-  mount(byId("insights"), view, () => [
-    h("div", { class: "panel-heading" }, h("div", {},
-      h("h2", {}, "Insights"),
-      h("p", {}, active.length === 0 ? "Nada pedindo atenção" : plural(active.length, "ativo", "ativos")))),
-    active.length === 0 && emptyState("Tudo normal por aqui",
-      "A plataforma compara cada antena, tag e zona com o próprio histórico e avisa quando algo foge do padrão."),
-    h("ul", { class: "insight-list" }, ...active.map(insight => insightCard(insight, now, refresh))),
-    closed.length > 0 && h("details", { class: "closed" },
-      h("summary", {}, "Encerrados recentemente"),
-      h("ul", {}, ...closed.map(insight => h("li", {}, insight.finding.title, h("span", {}, CLOSED[insight.status]))))),
+  mount(container, active.map(({ id, finding }) => [id, finding.title]), () => [
+    panel("Pedindo atenção", null, [active.length > 0 && h("a", { class: "small", href: "#/insights" }, `Ver ${plural(active.length, "insight", "insights")}`)],
+      active.length === 0
+        ? empty("check", "Tudo normal por aqui", "A plataforma compara cada antena, tag e zona com o próprio histórico e avisa quando algo foge do padrão.", null, true)
+        : h("div", { class: "mini-list" }, ...active.slice(0, MAX_INSIGHTS).map(insight => h("div", { class: "mini" },
+            h("div", { class: "grow" },
+              h("a", { class: "mini-title", href: "#/insights", title: insight.finding.title }, insight.finding.title),
+              h("div", { class: "mini-meta" }, ago(insight.raisedAt, now))),
+            severityBadge(insight.finding.severity))))),
   ]);
 }
 
-function insightCard(insight: Insight, now: string, refresh: () => void): HTMLElement {
-  const { finding, id } = insight;
-  const severity = SEVERITY[finding.severity];
+function renderActivity(container: HTMLElement, analytics: Analytics): void {
+  mount(container, analytics, () => {
+    const peak = analytics.peakHour;
+    const body: Child = analytics.zones.length === 0
+      ? empty("tag", "Nenhuma entrada ainda", "O resumo aparece assim que a primeira tag for confirmada.", null, true)
+      : table([
+          { label: "Zona" }, { label: "Chegadas", numeric: true },
+          { label: "Permanência", numeric: true }, { label: "90% até", numeric: true },
+        ], analytics.zones.map(zone => h("tr", {},
+          h("td", { class: "nowrap" }, zone.zone),
+          h("td", { class: "num" }, count(zone.arrivals)),
+          h("td", { class: "num" }, duration(zone.medianDwellSeconds)),
+          h("td", { class: "num" }, duration(zone.p90DwellSeconds)))), "Atividade por zona");
 
-  const act = (action: () => Promise<unknown>, message: string) => () => void run(async () => {
-    await action();
-    toast(message);
-    refresh();
+    return [panel("Últimas 24 horas",
+      peak && `${plural(analytics.entries, "entrada", "entradas")}, com pico às ${hour(peak.hour)}`,
+      [h("a", { class: "small", href: "#/relatorios/movimento" }, "Ver relatório")], body)];
   });
-
-  return h("li", { class: "insight" },
-    h("div", { class: "insight-meta" }, icon(severity.tone), severity.label, h("span", {}, ago(insight.raisedAt, now))),
-    h("h3", {}, finding.title),
-    h("p", {}, finding.message),
-    h("p", { class: "recommendation" }, finding.recommendation),
-    h("div", { class: "actions" },
-      finding.suggestedRule && button("Aplicar regra sugerida",
-        act(() => api.applyInsight(id), "Regra criada. Ela já está valendo."), { class: "button primary", "data-key": `apply-${id}` }),
-      button("Silenciar", act(() => api.dismissInsight(id), "Insight silenciado por um tempo."), { class: "button quiet", "data-key": `dismiss-${id}` })));
 }
 
-function readerStatus(reader: ReaderStatus): { tone: Tone; label: string } {
-  switch (reader.state) {
-    case "online": return { tone: "good", label: "Conectado" };
-    case "offline": return { tone: "critical", label: "Fora do ar" };
-    case "connecting": return { tone: "idle", label: "Conectando" };
-  }
+const READER_STATES: Record<ReaderState, { tone: Tone; label: string }> = {
+  online: { tone: "ok", label: "Conectado" },
+  offline: { tone: "danger", label: "Fora do ar" },
+  connecting: { tone: "idle", label: "Conectando" },
+};
+
+export function readerBadge(state: ReaderState): HTMLElement {
+  return badge(READER_STATES[state].tone, READER_STATES[state].label);
 }
 
-function renderReaders({ readers, antennas, now }: Overview): void {
-  mount(byId("readers"), [readers.map(({ id, state, lastError }) => [id, state, lastError]), antennas, now], () => [
-    h("div", { class: "panel-heading" }, h("div", {}, h("h2", {}, "Leitores e antenas"), h("p", {}, "Janela dos últimos 60 intervalos"))),
-    readers.length === 0
-      ? emptyState("Nenhum leitor configurado", "Adicione um em Platform:Readers no appsettings.json, ou rode o perfil Demo para ver a plataforma sem hardware.")
-      : h("div", {}, ...readers.map(reader => readerBlock(reader, antennas.filter(antenna => antenna.readerId === reader.id), now))),
-  ]);
+function renderReaders(container: HTMLElement, { readers, antennas, now }: Overview): void {
+  mount(container, [readers.map(({ id, state }) => [id, state]), antennas, now], () => readers.length === 0
+    ? [panel("Leitores", null, [], empty("settings", "Nenhum leitor ainda", "Cadastre o primeiro para as leituras começarem a chegar.",
+        h("a", { class: "btn btn-primary", href: "#/configuracoes/leitores" }, "Cadastrar leitor")))]
+    : readers.map(reader => readerPanel(reader, antennas.filter(antenna => antenna.readerId === reader.id), now)));
 }
 
-function readerBlock(reader: ReaderStatus, antennas: AntennaHealth[], now: string): HTMLElement {
-  const status = readerStatus(reader);
+function readerPanel(reader: ReaderStatus, antennas: AntennaHealth[], now: string): HTMLElement {
   const rows = antennas.map(antenna => h("tr", {},
-    h("td", {}, `Antena ${antenna.antenna}`),
+    h("td", { class: "nowrap" }, `Antena ${antenna.antenna}`),
     h("td", {}, antenna.zone),
     h("td", {}, sparkline(antenna.trend.slice(0, -1))),
-    h("td", { class: "numeric" }, count(antenna.reads)),
-    h("td", { class: "numeric" }, decibels(antenna.meanRssiDbm)),
-    h("td", { class: "numeric" }, antenna.ghostRatio === undefined ? "–" : percent(antenna.ghostRatio)),
-    h("td", { class: "numeric" }, percent(antenna.ignoredShare)),
+    h("td", { class: "num" }, count(antenna.reads)),
+    h("td", { class: "num" }, decibels(antenna.meanRssiDbm)),
+    h("td", { class: "num" }, antenna.ghostRatio === undefined ? "–" : percent(antenna.ghostRatio)),
+    h("td", { class: "num" }, percent(antenna.ignoredShare)),
     h("td", {}, ago(antenna.lastReadAt, now))));
 
-  return h("section", { class: "reader" },
-    h("h3", {}, reader.id, h("span", { class: "status" }, icon(status.tone), status.label), h("span", { class: "source" }, reader.source)),
-    reader.state === "offline" && reader.lastError && h("p", { class: "reader-error" }, reader.lastError),
-    rows.length > 0 && table([
-      { label: "Antena" }, { label: "Zona" }, { label: "Tendência" }, { label: "Leituras", numeric: true },
-      { label: "Sinal médio", numeric: true }, { label: "Fantasmas", numeric: true },
-      { label: "Ignoradas", numeric: true }, { label: "Última leitura" },
-    ], rows, `Antenas de ${reader.id}`));
-}
-
-function renderActivity(analytics: Analytics): void {
-  mount(byId("activity"), analytics, () => {
-    const peak = analytics.peakHour;
-    const zones = analytics.zones.map(zone => h("tr", {},
-      h("td", {}, zone.zone),
-      h("td", { class: "numeric" }, count(zone.arrivals)),
-      h("td", { class: "numeric" }, duration(zone.medianDwellSeconds)),
-      h("td", { class: "numeric" }, duration(zone.p90DwellSeconds))));
-
-    return [
-      h("div", { class: "panel-heading" }, h("div", {}, h("h2", {}, "Movimento nas últimas 24 horas"),
-        h("p", {}, peak
-          ? `${plural(analytics.entries, "entrada", "entradas")}. Pico às ${hour(peak.hour)}, com ${count(peak.entries)}.`
-          : "Nenhuma entrada ainda"))),
-      zones.length > 0 && table([
-        { label: "Zona" }, { label: "Chegadas", numeric: true },
-        { label: "Permanência típica", numeric: true }, { label: "90% ficam até", numeric: true },
-      ], zones, "Atividade por zona"),
-      analytics.flows.length > 0 && h("dl", { class: "flows" }, ...analytics.flows.map(flow =>
-        h("div", {}, h("dt", {}, flow.flow), h("dd", {}, count(flow.count))))),
-    ];
-  });
+  return panel(reader.id, reader.source, [readerBadge(reader.state)],
+    rows.length === 0
+      ? h("p", { class: "muted small" }, "Nenhuma leitura deste leitor ainda.")
+      : table([
+          { label: "Antena" }, { label: "Zona" }, { label: "Tendência" }, { label: "Leituras", numeric: true },
+          { label: "Sinal médio", numeric: true }, { label: "Fantasmas", numeric: true },
+          { label: "Ignoradas", numeric: true }, { label: "Última leitura" },
+        ], rows, `Antenas de ${reader.id}`));
 }

@@ -3,132 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
   <title>RFID Hub</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="sinapse/sinapse.css">
+  <link rel="stylesheet" href="sinapse/components.css">
+  <link rel="stylesheet" href="app.css">
+  <script src="sinapse/theme-boot.js"></script>
   <script type="module" src="js/main.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><strong>RFID Hub</strong><span id="site"></span></div>
-    <nav aria-label="Seções">
-      <a href="#visao-geral">Visão geral</a>
-      <a href="#filtro">Filtro de ignore</a>
-      <a href="#tags">Tags presentes</a>
-      <a href="#eventos">Eventos</a>
-    </nav>
-    <span id="connection" class="connection" role="status">Conectando</span>
-  </header>
-
-  <main>
-    <div id="view-visao-geral" hidden>
-      <h1 class="visually-hidden">Visão geral</h1>
-      <div id="kpis" class="kpis"></div>
-      <div class="columns">
-        <div class="stack">
-          <section id="traffic" class="panel"></section>
-          <section id="readers" class="panel"></section>
-          <section id="activity" class="panel"></section>
-        </div>
-        <section id="insights" class="panel insights"></section>
+  <div class="layout" id="layout">
+    <header class="titlebar" id="titlebar">
+      <div class="tb-left">
+        <img class="tb-icon" src="favicon.svg" width="16" height="16" alt="">
+        <span class="tb-name">RFID Hub</span>
       </div>
-    </div>
-
-    <div id="view-filtro" hidden>
-      <div class="view-heading">
-        <div>
-          <h1>Filtro de ignore</h1>
-          <p>Regras avaliadas a cada leitura, antes de qualquer evento. Uma regra que permite sempre vence uma que ignora.</p>
-        </div>
-        <button id="rule-new" type="button" class="button primary">Nova regra</button>
+      <div class="tb-center">
+        <button class="tb-btn" id="nav-back" type="button" title="Voltar (Alt+←)" aria-label="Voltar"></button>
+        <button class="tb-btn" id="nav-forward" type="button" title="Avançar (Alt+→)" aria-label="Avançar"></button>
+        <button class="command-center" id="open-palette" type="button" title="Buscar telas e ações (Ctrl+K)">
+          <span class="cc-icon"></span><span class="cc-label" id="site">Buscar telas e ações</span>
+        </button>
       </div>
-
-      <form id="rule-form" class="panel form" hidden>
-        <h2 id="rule-form-title">Nova regra</h2>
-        <div class="form-grid">
-          <label class="wide">Nome <input name="name" required maxlength="120" autocomplete="off" placeholder="Ex.: Crachás da portaria"></label>
-          <label>Efeito
-            <select name="action">
-              <option value="ignore">Ignorar a tag</option>
-              <option value="allow">Permitir sempre (exceção)</option>
-            </select>
-          </label>
-          <label>Modo
-            <select name="mode">
-              <option value="enforce">Valendo</option>
-              <option value="monitor">Só monitorar</option>
-            </select>
-          </label>
-        </div>
-
-        <h3>Quando a tag combinar com todas estas condições</h3>
-        <div class="form-grid">
-          <label>EPC começa com <input name="epcPrefix" class="mono" autocomplete="off" spellcheck="false" placeholder="E28011"></label>
-          <label>Prefixo de empresa GS1 <input name="companyPrefixes" inputmode="numeric" autocomplete="off" placeholder="7891234, 4012345"></label>
-          <label>Sinal abaixo de (dBm) <input name="rssiBelowDbm" type="number" min="-100" max="0" step="1" placeholder="-70"></label>
-          <label class="full">EPCs específicos, um por linha <textarea name="epcs" class="mono" rows="3" spellcheck="false"></textarea></label>
-        </div>
-
-        <details id="rule-advanced">
-          <summary>Mais condições</summary>
-          <div class="form-grid">
-            <label>Leitor <select id="rule-reader" name="readerId"><option value="">Qualquer leitor</option></select></label>
-            <label>Antenas <input name="antennas" inputmode="numeric" autocomplete="off" placeholder="1, 2" pattern="[0-9,;\s]*"></label>
-            <label>Vale até <input name="expiresAt" type="datetime-local"></label>
-            <label>TID começa com <input name="tidPrefix" class="mono" autocomplete="off" spellcheck="false"></label>
-            <label class="wide">EPC casa com a expressão regular <input name="epcRegex" class="mono" autocomplete="off" spellcheck="false" placeholder="^3035.*00$"></label>
-            <fieldset class="full"><legend>Tipo de código</legend><div id="rule-schemes" class="checks"></div></fieldset>
-          </div>
-        </details>
-
-        <div id="rule-preview" class="preview" role="status"></div>
-        <div class="actions">
-          <button type="submit" class="button primary">Salvar regra</button>
-          <button id="rule-cancel" type="button" class="button quiet">Cancelar</button>
-        </div>
-      </form>
-
-      <section id="rules" class="panel"></section>
-    </div>
-
-    <div id="view-tags" hidden>
-      <div class="view-heading">
-        <div><h1>Tags presentes</h1><p id="tag-count"></p></div>
-        <label class="search"><span class="visually-hidden">Buscar tag</span>
-          <input id="tag-search" type="search" placeholder="Buscar por EPC, GTIN ou zona" autocomplete="off" spellcheck="false"></label>
+      <div class="tb-right">
+        <span class="live" id="connection" role="status"><span class="state-dot"></span><span class="live-text">Conectando</span></span>
+        <button class="tb-btn is-on" id="toggle-sidebar" type="button" title="Mostrar ou esconder a barra lateral (Ctrl+\)" aria-label="Barra lateral" aria-pressed="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path class="tb-fill" d="M3 3h3.5v10H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M6.5 3v10"/></svg>
+        </button>
       </div>
-      <section id="tags" class="panel"></section>
-    </div>
+    </header>
 
-    <div id="view-eventos" hidden>
-      <div class="view-heading">
-        <div><h1>Eventos</h1><p id="event-count"></p></div>
-        <label class="search"><span class="visually-hidden">Tipo de evento</span>
-          <select id="event-type"><option value="">Todos os tipos</option></select></label>
+    <aside class="sidebar" id="sidebar">
+      <a class="quick-add" id="quick-add" href="#/filtro/nova"><span>Nova regra</span></a>
+      <nav class="nav" id="nav" aria-label="Principal"></nav>
+      <div class="side-bottom">
+        <nav class="nav" id="nav-tools" aria-label="Sistema"></nav>
       </div>
-      <section id="events" class="panel"></section>
-    </div>
-  </main>
+    </aside>
 
-  <dialog id="tag-dialog" class="wide-dialog" aria-labelledby="tag-dialog-title">
-    <div class="dialog-heading">
-      <h2 id="tag-dialog-title" class="epc"></h2>
-      <button id="tag-dialog-close" type="button" class="button quiet">Fechar</button>
-    </div>
-    <div id="tag-dialog-body"></div>
-  </dialog>
+    <main id="view" class="view" tabindex="-1"></main>
+  </div>
 
-  <dialog id="key-dialog" aria-labelledby="key-title">
-    <form id="key-form">
-      <h2 id="key-title">Chave da API</h2>
-      <p id="key-reason"></p>
-      <label>Chave <input id="key-input" type="password" required autocomplete="current-password"></label>
-      <p class="hint">Fica guardada só nesta aba do navegador.</p>
-      <div class="actions"><button type="submit" class="button primary">Entrar</button></div>
-    </form>
-  </dialog>
-
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <dialog id="dialog" class="dialog"></dialog>
 </body>
 </html>

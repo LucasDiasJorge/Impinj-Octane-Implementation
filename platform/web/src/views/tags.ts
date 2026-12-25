@@ -1,132 +1,115 @@
+import { normalizeText } from "../../sinapse/sinapse.js";
 import { api } from "../api.js";
-import { byId, emptyState, h, mount, run, table } from "../dom.js";
-import { count, dateTime, decibels, duration, eventNames, eventType, percent, plural, scheme, since } from "../format.js";
-import type { PlatformEvent, TagDetail, TagIdentity, TagView } from "../types.js";
+import { button, empty, h, loading, mount, pageHead, pills, table } from "../dom.js";
+import { count, decibels, percent, plural, since } from "../format.js";
+import { LIVE_INTERVAL, type Live } from "../screen.js";
+import type { TagView } from "../types.js";
+import { describeItem, epcLink } from "./tag-dialog.js";
 
-const MAX_ROWS = 200;
+const PAGE = 100;
 
-let lastTags: TagView[] = [];
+let query = "";
+let zone = "";
 
-export function setupTags(): void {
-  byId("tag-search").addEventListener("input", () => renderTags(lastTags));
-  byId("tag-dialog-close").addEventListener("click", () => byId<HTMLDialogElement>("tag-dialog").close());
+export function tagsScreen(view: HTMLElement): Live {
+  let tags: TagView[] = [];
+  let limit = PAGE;
+
+  const lead = h("span", {}, "Carregando…");
+  const zones = h("div", { class: "toolbar-row" });
+  const list = h("div", {}, loading());
+  const search = h("input", {
+    type: "search", placeholder: "Buscar por EPC, GTIN ou zona", "aria-label": "Buscar tag", autocomplete: "off", spellcheck: "false",
+    oninput: () => {
+      query = search.value;
+      limit = PAGE;
+      draw();
+    },
+  });
+  search.value = query;
+
+  view.append(h("div", { class: "page" },
+    pageHead("Tags presentes", lead),
+    h("div", { class: "toolbar" }, h("div", { class: "toolbar-row" }, search), zones),
+    list));
+
+  const clear = () => {
+    query = "";
+    zone = "";
+    search.value = "";
+    draw();
+  };
+
+  const draw = () => {
+    const byZone = Map.groupBy(tags, tag => tag.presence.zone);
+    const names = [...byZone.keys()].sort((left, right) => left.localeCompare(right));
+    if (zone && !byZone.has(zone)) {
+      zone = "";
+    }
+
+    lead.textContent = tags.length === 0 ? "Ninguém no campo agora"
+      : `${plural(tags.length, "tag", "tags")} em ${plural(names.length, "zona", "zonas")}`;
+
+    mount(zones, [zone, names.map(name => [name, byZone.get(name)?.length])], () => names.length < 2 ? [] : [
+      pills("Zona", [
+        { value: "", label: "Todas", count: count(tags.length) },
+        ...names.map(name => ({ value: name, label: name, count: count(byZone.get(name)?.length ?? 0) })),
+      ], zone, value => {
+        zone = value;
+        limit = PAGE;
+        draw();
+      }),
+    ]);
+
+    const matches = tags.filter(tag => (!zone || tag.presence.zone === zone) && matchesQuery(tag));
+    renderList(matches);
+  };
+
+  const renderList = (matches: TagView[]) => {
+    const visible = matches.slice(0, limit);
+    const now = new Date().toISOString();
+
+    mount(list, [visible, matches.length, query, zone], () => {
+      if (tags.length === 0) {
+        return [empty("tag", "Nenhuma tag presente", "Elas aparecem aqui assim que a plataforma confirma a presença.",
+          h("a", { class: "btn", href: "#/eventos" }, "Ver os últimos eventos"))];
+      }
+      if (matches.length === 0) {
+        return [empty("search", `Nada com “${query.trim()}”`, "Tente parte do EPC, o GTIN ou o nome da zona.", button("Limpar a busca", clear))];
+      }
+      return [
+        table([
+          { label: "EPC" }, { label: "Item" }, { label: "Zona" }, { label: "Presente há", numeric: true },
+          { label: "Sinal", numeric: true }, { label: "Leituras", numeric: true }, { label: "Confiança", numeric: true },
+        ], visible.map(({ presence, identity }) => h("tr", {},
+          h("td", {}, epcLink(presence.epc)),
+          h("td", { class: "nowrap" }, describeItem(identity)),
+          h("td", { class: "nowrap" }, presence.zone),
+          h("td", { class: "num" }, since(presence.enteredAt, now)),
+          h("td", { class: "num" }, decibels(presence.rssiDbm)),
+          h("td", { class: "num" }, count(presence.readCount)),
+          h("td", { class: "num" }, percent(presence.confidence)))), "Tags presentes"),
+        matches.length > visible.length && h("div", { class: "center" },
+          button(`Mostrar mais (${count(matches.length - visible.length)} restantes)`, () => {
+            limit += PAGE;
+            draw();
+          }, { "data-key": "more" })),
+      ];
+    });
+  };
+
+  const refresh = async () => {
+    tags = await api.tags();
+    draw();
+  };
+  return { every: LIVE_INTERVAL, refresh };
 }
 
-export function setupEvents(refresh: () => void): void {
-  const select = byId<HTMLSelectElement>("event-type");
-  select.append(...Object.entries(eventNames).map(([value, label]) => h("option", { value }, label)));
-  select.addEventListener("change", refresh);
-}
-
-export function selectedEventType(): string {
-  return byId<HTMLSelectElement>("event-type").value;
-}
-
-export function renderTags(tags: TagView[]): void {
-  lastTags = tags;
-  const query = byId<HTMLInputElement>("tag-search").value.trim().toUpperCase();
-  const compactQuery = query.replaceAll(" ", "");
-  const matches = tags.filter(({ presence, identity }) => query === ""
-    || presence.epc.includes(compactQuery)
-    || presence.zone.toUpperCase().includes(query)
-    || (identity.gtin ?? "").includes(compactQuery));
-  const visible = matches.slice(0, MAX_ROWS);
-  const now = new Date().toISOString();
-
-  byId("tag-count").textContent = matches.length > MAX_ROWS
-    ? `Mostrando ${MAX_ROWS} de ${count(matches.length)}`
-    : plural(matches.length, "tag", "tags");
-
-  mount(byId("tags"), [visible, query], () => visible.length === 0
-    ? [query
-        ? emptyState("Nenhuma tag encontrada", "Busque por EPC, GTIN ou zona.")
-        : emptyState("Nenhuma tag presente", "As tags aparecem aqui assim que a plataforma confirma a presença delas.")]
-    : [table([
-        { label: "EPC" }, { label: "Item" }, { label: "Zona" }, { label: "Presente há", numeric: true },
-        { label: "Sinal", numeric: true }, { label: "Leituras", numeric: true }, { label: "Confiança", numeric: true },
-      ], visible.map(({ presence, identity }) => h("tr", {},
-        h("td", {}, epcLink(presence.epc)),
-        h("td", {}, item(identity)),
-        h("td", {}, presence.zone),
-        h("td", { class: "numeric" }, since(presence.enteredAt, now)),
-        h("td", { class: "numeric" }, decibels(presence.rssiDbm)),
-        h("td", { class: "numeric" }, count(presence.readCount)),
-        h("td", { class: "numeric" }, percent(presence.confidence)))), "Tags presentes")]);
-}
-
-export function renderEvents(events: PlatformEvent[]): void {
-  mount(byId("events"), events.map(event => event.id), () => events.length === 0
-    ? [emptyState("Nenhum evento", "Entradas, mudanças de zona e saídas aparecem aqui.")]
-    : [table([{ label: "Quando" }, { label: "Evento" }, { label: "O quê" }, { label: "Onde" }, { label: "Detalhe" }],
-        events.map(eventRow), "Eventos recentes")]);
-}
-
-function eventRow(event: PlatformEvent): HTMLTableRowElement {
-  return h("tr", {},
-    h("td", { class: "nowrap" }, dateTime(event.occurredAt)),
-    h("td", { class: "nowrap" }, eventType(event.type)),
-    h("td", {}, event.tag ? epcLink(event.tag.epc) : (event.insight?.title ?? event.readerId ?? "–")),
-    h("td", { class: "nowrap" }, place(event)),
-    h("td", {}, detail(event)));
-}
-
-function place(event: PlatformEvent): string {
-  return event.type === "tag.moved" ? `${event.previousZone} → ${event.zone}` : (event.zone ?? "–");
-}
-
-function detail(event: PlatformEvent): string {
-  const parts = [
-    event.flow,
-    event.dwellSeconds !== undefined && `ficou ${duration(event.dwellSeconds)}`,
-    event.reason === "ignored" && "passou a ser ignorada",
-    event.type === "reader.offline" && event.reason,
-    event.insight?.message,
-  ];
-  return parts.filter(Boolean).join(", ") || "–";
-}
-
-function item(identity: TagIdentity): string {
-  return identity.gtin ? `GTIN ${identity.gtin}` : identity.sscc ? `SSCC ${identity.sscc}` : scheme(identity.scheme);
-}
-
-function epcLink(epc: string): HTMLElement {
-  return h("button", { type: "button", class: "epc link", "data-key": `epc-${epc}`, onclick: () => void run(() => openTag(epc)) }, epc);
-}
-
-async function openTag(epc: string): Promise<void> {
-  const detailData = await api.tag(epc);
-  byId("tag-dialog-title").textContent = epc;
-  byId("tag-dialog-body").replaceChildren(...tagDetail(detailData));
-  const dialog = byId<HTMLDialogElement>("tag-dialog");
-  if (!dialog.open) {
-    dialog.showModal();
-  }
-}
-
-function tagDetail({ identity, tid, chip, presence, history }: TagDetail): HTMLElement[] {
-  const fields: [string, string | undefined][] = [
-    ["Tipo", scheme(identity.scheme)],
-    ["GTIN", identity.gtin],
-    ["SSCC", identity.sscc],
-    ["Número de série", identity.serial],
-    ["Empresa GS1", identity.companyPrefix],
-    ["URI", identity.uri],
-    ["TID", tid],
-    ["Chip", chip],
-    ["Situação", presence ? `Presente em ${presence.zone} desde ${dateTime(presence.enteredAt)}` : "Ausente"],
-    ["Saída após", presence && `${duration(presence.timeoutSeconds)} sem leitura (aprendido desta tag)`],
-  ];
-
-  return [
-    h("dl", { class: "fields" }, ...fields.filter(([, value]) => value).map(([label, value]) =>
-      h("div", {}, h("dt", {}, label), h("dd", {}, value)))),
-    h("h3", {}, "Histórico"),
-    history.length === 0
-      ? emptyState("Sem eventos", "Esta tag nunca gerou um evento.")
-      : table([{ label: "Quando" }, { label: "Evento" }, { label: "Onde" }, { label: "Detalhe" }], history.map(event => h("tr", {},
-          h("td", { class: "nowrap" }, dateTime(event.occurredAt)),
-          h("td", { class: "nowrap" }, eventType(event.type)),
-          h("td", { class: "nowrap" }, place(event)),
-          h("td", {}, detail(event)))), "Histórico da tag"),
-  ];
+function matchesQuery({ presence, identity }: TagView): boolean {
+  const text = normalizeText(query.trim());
+  const code = text.replaceAll(" ", "");
+  return text === ""
+    || presence.epc.toLowerCase().includes(code)
+    || normalizeText(presence.zone).includes(text)
+    || (identity.gtin ?? "").includes(code);
 }

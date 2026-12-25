@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Ícone da Sinapse: um S que liga dois pontos, como uma sinapse liga dois neurônios (o que você estuda se conecta),
+       em degradê néon sobre um quadrado arredondado escuro. Fonte dos PNGs de extension/icons (os de 16 e 32 px usam a
+       versão simplificada, icon-small.svg). -->
+  <defs>
+    <linearGradient id="bg" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#2a2a5c" />
+      <stop offset="0.55" stop-color="#16162f" />
+      <stop offset="1" stop-color="#0c0c1a" />
+    </linearGradient>
+    <radialGradient id="shine" cx="0.25" cy="0.05" r="0.75">
+      <stop offset="0" stop-color="#8b8bff" stop-opacity="0.36" />
+      <stop offset="1" stop-color="#8b8bff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="700" y1="300" x2="320" y2="730">
+      <stop offset="0" stop-color="#5ee7ff" />
+      <stop offset="0.5" stop-color="#9b8cff" />
+      <stop offset="1" stop-color="#ff6fc8" />
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="34" />
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)" />
+  <rect width="1024" height="1024" rx="232" fill="url(#shine)" />
+  <rect x="6" y="6" width="1012" height="1012" rx="226" fill="none" stroke="#ffffff" stroke-opacity="0.1" stroke-width="12" />
+  <path d="M676 330C616 258 452 236 372 304C292 372 352 470 512 512C672 554 732 652 652 720C572 788 408 766 348 694" fill="none" stroke="url(#ink)" stroke-width="100" stroke-linecap="round" opacity="0.75" filter="url(#glow)" />
+  <path d="M676 330C616 258 452 236 372 304C292 372 352 470 512 512C672 554 732 652 652 720C572 788 408 766 348 694" fill="none" stroke="url(#ink)" stroke-width="100" stroke-linecap="round" />
+  <circle cx="676" cy="330" r="74" fill="#5ee7ff" />
+  <circle cx="348" cy="694" r="74" fill="#ff6fc8" />
+  <circle cx="676" cy="330" r="30" fill="#ffffff" fill-opacity="0.88" />
+  <circle cx="348" cy="694" r="30" fill="#ffffff" fill-opacity="0.88" />
+</svg>

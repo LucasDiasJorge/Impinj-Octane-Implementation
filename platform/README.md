@@ -2,7 +2,7 @@
 
 Plataforma de leituras RFID em cima do Octane SDK. Fica entre os leitores Impinj e a sua API: recebe milhares de leituras cruas, descarta o que não interessa e entrega só o que aconteceu de fato (tag entrou, mudou de zona, saiu).
 
-![Painel com tráfego, antenas e insights](docs/painel.png)
+![Painel com tráfego, insights e resumo do dia](docs/painel.png)
 
 Na demonstração simulada, 99% das leituras são eliminadas antes de chegar na API externa.
 
@@ -21,7 +21,9 @@ Sem Node.js o build segue só com a API, sem painel.
 
 ## Rodando com leitor
 
-Crie `src/Rfid.Platform.Host/appsettings.Production.json`:
+Suba com `dotnet run --launch-profile Leitor` e cadastre o leitor, as zonas e o endereço da sua API em **Configurações**. Vale na hora, sem reiniciar.
+
+Se preferir deixar tudo em arquivo, crie `src/Rfid.Platform.Host/appsettings.Production.json`:
 
 ```json
 {
@@ -47,10 +49,6 @@ Crie `src/Rfid.Platform.Host/appsettings.Production.json`:
 }
 ```
 
-```bash
-dotnet run --launch-profile Leitor
-```
-
 Segredos vão por variável de ambiente, não no arquivo:
 
 ```bash
@@ -62,6 +60,49 @@ export Platform__Delivery__Headers__Authorization="..."  # credencial da sua API
 Sem `Api:Key`, a API só atende chamadas da própria máquina. Para acessar de outra, configure a chave e mude `Urls` para `http://0.0.0.0:5080`. O painel pede a chave ao abrir. Use HTTPS (um proxy na frente resolve) se a rede não for confiável.
 
 Um nome de configuração escrito errado impede a plataforma de subir e aparece no erro.
+
+## O painel
+
+| Tela | O que tem |
+|------|-----------|
+| Painel | Tráfego ao vivo, o que pede atenção, resumo de 24 horas e situação de cada antena |
+| Insights | O que a plataforma percebeu e o que fazer, com regra sugerida |
+| Relatórios | Nove relatórios, com período livre, comparação com o período anterior, tabela e CSV |
+| Tags presentes, Eventos | O que está no local agora e o histórico, com a ficha de cada tag |
+| Filtro de ignore | Regras, com prévia do que cada uma pegaria |
+| Configurações | Tudo o que a operação costuma mudar, e a aparência do painel |
+
+`Ctrl+K` abre a busca de telas e ações.
+
+### Relatórios
+
+| Relatório | Responde |
+|-----------|----------|
+| Movimento | Quantas tags entraram, mudaram de zona e saíram, no total e por zona |
+| Fluxos | Quantas expedições e recebimentos, ao longo do tempo |
+| Permanência | Quanto tempo as tags ficam em cada zona, e quais ficaram mais |
+| Produtos | O que passou, por GTIN e empresa GS1 |
+| Horários | Em que dia da semana e hora o movimento se concentra |
+| Leitores | Tempo no ar, quedas e rendimento de cada antena |
+| Filtro | Quanto foi ignorado, e por qual regra |
+| Entrega | O que chegou à sua API, com que atraso e o que falhou |
+| Ocorrências | Tudo o que os insights avisaram |
+
+![Relatório de movimento em 30 dias, com dados de exemplo](docs/relatorios.png)
+
+Na demonstração eles começam vazios e vão enchendo enquanto ela roda.
+
+O alcance é o do histórico guardado: 30 dias, a menos que você mude em Configurações, Geral. Leitores, Filtro e Entrega contam por hora cheia.
+
+### Configurações
+
+O que é salvo no painel fica no banco e vence o arquivo, uma parte por vez (geral, leitores, zonas, presença, filtro, insights, entrega). **Voltar ao arquivo** desfaz. Endereço, chave da API e caminho do banco continuam só no arquivo ou em variável de ambiente.
+
+- **Testar**, em Leitores, confere se o endereço responde na porta do leitor. Não abre sessão nem derruba quem estiver conectado.
+- **Testar entrega** envia um evento de exemplo de verdade para a sua API, com `reason: "test"`.
+- Credenciais digitadas no painel ficam em texto puro no banco, que só o usuário do serviço consegue ler. Elas nunca voltam para a tela nem para a API.
+
+O tema, a fonte e a cor valem só no navegador de quem mudou.
 
 ## Como funciona
 
@@ -75,7 +116,7 @@ leitor ─► fila ─► filtro de ignore ─► presença ─► eventos ─�
 |-------|-----------|
 | `src/Rfid.Platform.Core` | O motor: filtro, presença, decodificação de EPC, insights. Não depende do SDK |
 | `src/Rfid.Platform.Host` | Leitores (via `Impinj.Helpers`), SQLite, entrega e API HTTP |
-| `web` | Painel em HTML, CSS e TypeScript, sem framework |
+| `web` | Painel em HTML, CSS e TypeScript, sem framework. O visual é o [Sinapse UI](web/sinapse/README.md), copiado em `web/sinapse` |
 | `tests` | Testes do motor, da entrega e da API |
 
 ### Filtro de ignore
@@ -182,6 +223,9 @@ A especificação OpenAPI fica em `/openapi/v1.json`. Com chave configurada, env
 | `GET`, `POST /rules`, `PUT`, `DELETE /rules/{id}` | Filtro de ignore |
 | `POST /rules/preview` | Prévia de uma regra |
 | `GET /insights`, `POST /insights/{id}/apply`, `POST /insights/{id}/dismiss` | Insights |
+| `GET /reports/{nome}?from=&to=&utcOffsetMinutes=` | Relatórios: `movement`, `flows`, `dwell`, `products`, `peaks`, `readers`, `filter`, `delivery`, `insights` |
+| `GET /settings`, `PUT`, `DELETE /settings/{parte}` | Configurações; `DELETE` volta ao arquivo |
+| `POST /settings/readers/test`, `POST /settings/delivery/test` | Testes de leitor e de entrega |
 | `GET /delivery`, `GET`, `DELETE /delivery/rejected`, `POST /delivery/rejected/retry` | Entrega |
 
 ```bash
