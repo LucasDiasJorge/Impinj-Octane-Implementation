@@ -13,6 +13,12 @@ using Rfid.Platform.Readers.Edge;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
+// Como serviço, a pasta atual costuma ser a raiz do sistema: o painel, a configuração e os dados ficam com o programa.
+if (!File.Exists(Path.Combine(builder.Environment.ContentRootPath, "appsettings.json")))
+{
+    builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
+}
+
 builder.Services
     .AddOptions<PlatformOptions>()
     .BindConfiguration(PlatformOptions.SectionName, binder => binder.ErrorOnUnknownConfiguration = true)

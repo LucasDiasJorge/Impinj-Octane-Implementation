@@ -12,6 +12,13 @@
     <WebStamp>$(MSBuildThisFileDirectory)$(BaseIntermediateOutputPath)web.stamp</WebStamp>
   </PropertyGroup>
 
+  <!-- Publicar para um sistema gera um pacote que não exige .NET instalado. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="9.0.23" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.23" />
@@ -58,6 +65,22 @@
       <WebOutput Include="wwwroot\**\*" Exclude="@(Content)" />
       <Content Include="@(WebOutput)" />
     </ItemGroup>
+  </Target>
+
+  <Target Name="PackHost" AfterTargets="Publish" DependsOnTargets="CollectNotices" Condition="'$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <HostPackageFolder>$(MSBuildProjectDirectory)/$(IntermediateOutputPath)pacote/</HostPackageFolder>
+      <HostPackageFile>$(MSBuildProjectDirectory)/../../pacotes/rfid-platform-$(Version)-$(RuntimeIdentifier).zip</HostPackageFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <HostPackageContent Include="$(PublishDir)**/*" Exclude="$(PublishDir)**/*.pdb;$(PublishDir)data/**" />
+    </ItemGroup>
+    <RemoveDir Directories="$(HostPackageFolder)" />
+    <Copy SourceFiles="@(HostPackageContent)" DestinationFolder="$(HostPackageFolder)rfid-platform/%(RecursiveDir)" />
+    <Copy SourceFiles="@(ThirdPartyNotice)" DestinationFolder="$(HostPackageFolder)rfid-platform/" />
+    <MakeDir Directories="$(MSBuildProjectDirectory)/../../pacotes" />
+    <ZipDirectory SourceDirectory="$(HostPackageFolder)" DestinationFile="$(HostPackageFile)" Overwrite="true" />
+    <Message Importance="high" Text="Pacote: $([System.IO.Path]::GetFullPath('$(HostPackageFile)'))" />
   </Target>
 
 </Project>

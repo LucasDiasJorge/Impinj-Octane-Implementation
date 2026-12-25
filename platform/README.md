@@ -8,6 +8,43 @@ São dois programas. A **central** (`rfid-platform`) tem o painel, os relatório
 
 Na demonstração simulada, 99% das leituras são eliminadas antes de chegar na API externa.
 
+## Instalando os pacotes
+
+Cada versão tem um pacote por sistema, com o .NET dentro: não precisa instalar mais nada.
+
+| Pacote | Onde instalar |
+|--------|---------------|
+| `rfid-platform-<versão>-<sistema>.zip` | Na máquina que será a central: `linux-x64`, `linux-arm64` ou `win-x64` |
+| `rfid-edge-<versão>-<sistema>.zip` | No leitor ou ao lado dele: `linux-arm64`, `linux-arm`, `linux-x64` ou `win-x64`. É o mesmo arquivo que se envia pelo painel para [atualizar à distância](#atualizar-o-programa-à-distância) |
+
+Para conhecer a central sem leitor, extraia e rode:
+
+```bash
+unzip rfid-platform-1.0.0-linux-x64.zip && cd rfid-platform
+./rfid-platform --environment Demo      # http://localhost:5080
+```
+
+Para valer, sem o `--environment Demo`. O banco fica em `data/`, ao lado do programa. Como serviço em um Linux com systemd:
+
+```ini
+# /etc/systemd/system/rfid-platform.service
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/rfid-platform/rfid-platform
+Environment=Urls=http://0.0.0.0:5080
+# Platform__Api__Key=... e os outros segredos, em um arquivo que só o root lê
+EnvironmentFile=/etc/rfid-platform.env
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Para atualizar a central, pare o serviço e extraia a versão nova por cima. O pacote não traz `data/` nem `appsettings.Production.json`, então o que é seu fica. O edge é instalado como explica [Leitor remoto, com o edge](#leitor-remoto-com-o-edge).
+
 ## Rodando sem leitor
 
 Precisa do .NET 9 SDK (ou mais novo) e do Node.js 20+, usado só para compilar o painel.
@@ -161,10 +198,10 @@ Cada versão ocupa cerca de 80 MB no disco do aparelho. Durante a troca há até
 | Mini PC, Raspberry Pi ou servidor ao lado do leitor | `-r linux-x64`, `linux-arm64` ou `win-x64` | O mesmo programa, com o endereço do leitor no cadastro |
 
 ```bash
-dotnet publish src/Rfid.Platform.Edge -c Release -r linux-arm64 -o publicado-edge
+dotnet publish src/Rfid.Platform.Edge -c Release -r linux-arm64
 ```
 
-Sai um executável só, com o .NET dentro. HTTPS e a atualização à distância usam o OpenSSL do aparelho; se ele não existir, o edge diz isso em vez de cair.
+Sai um executável só, com o .NET dentro, e o pacote dele em `platform/pacotes/`. HTTPS e a atualização à distância usam o OpenSSL do aparelho; se ele não existir, o edge diz isso em vez de cair.
 
 Para instalar dentro do R700, o executável precisa ser empacotado com o Embedded Toolkit da Impinj, que não faz parte deste repositório.
 
@@ -366,20 +403,20 @@ cd web && npm run watch                                  # recompila o painel ao
 
 Todas as opções, com os padrões, estão em [ReaderOptions.cs](src/Rfid.Platform.Readers/ReaderOptions.cs), [PlatformOptions.cs](src/Rfid.Platform.Host/Configuration/PlatformOptions.cs), [PresenceOptions.cs](src/Rfid.Platform.Core/Presence/PresenceOptions.cs) e [InsightOptions.cs](src/Rfid.Platform.Core/Insights/InsightOptions.cs).
 
-Para publicar:
+Para gerar uma versão, com os testes, os sete pacotes e as somas SHA-256 em `platform/pacotes/`:
 
 ```bash
-dotnet publish src/Rfid.Platform.Host -c Release -o publicado
-# ARM de 32 bits, com o runtime junto
-dotnet publish src/Rfid.Platform.Host -c Release -r linux-arm --self-contained true -o publicado-arm
+./release.sh 1.1.0
 ```
+
+Só um deles: `dotnet publish src/Rfid.Platform.Host -c Release -r linux-x64 -p:Version=1.1.0`. Os pacotes levam junto o SDK da Impinj, que é proprietário. Confira a [licença dele](https://support.impinj.com/hc/en-us/articles/115000472090-Software-End-User-License-Agreement) antes de distribuí-los.
 
 ## Limites conhecidos
 
 - A conexão com leitor físico ainda não foi testada em hardware. O simulador passa pelo mesmo caminho a partir da fila de leituras.
 - O guardião não é trocado pela atualização à distância, justamente por ser quem a desfaz. Uma versão nova dele exige instalar o programa à mão, assim como a passagem de um edge anterior a esta função.
 - O edge se recupera de falhas do programa, não do aparelho: fonte, disco queimado ou firmware travado ainda pedem alguém no local.
-- Os executáveis ARM do edge rodaram em emulador, com o simulador de leituras. Dentro de um leitor, ainda não. O da central só foi compilado.
+- Os pacotes ARM da central e do edge rodaram em emulador, com o simulador de leituras. Dentro de um leitor, ainda não. Os de Windows só foram compilados.
 - Se faltar energia no edge enquanto a central está fora do ar, perde-se até cerca de 1 minuto de leituras, que ainda não tinha ido para o disco.
 - Se o edge ligar sem rede e com o relógio do aparelho errado, as leituras guardadas nesse período ficam com a hora errada. Configure NTP no leitor.
 - O SDK da Impinj precisa de IPv6 ligado na máquina que se conecta ao leitor, mesmo com endereço IPv4.

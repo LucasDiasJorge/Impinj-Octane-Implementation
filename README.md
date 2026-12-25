@@ -107,7 +107,7 @@ Envia cada leitura pra uma API REST, mas com um filtro temporal pra não floodar
 Uma versão mais organizada usando injeção de dependência, filas de processamento, configuração via appsettings. Se você for fazer algo pra produção, olha esse.
 
 ### platform
-O RFID Hub: junta tudo num serviço com painel web. Transforma leituras cruas em eventos (entrou, mudou de zona, saiu), filtra o que não interessa, avisa quando algo está estranho e entrega pra sua API com fila em disco. O leitor pode rodar só um programa enxuto que fornece leituras (`rfid-edge`), que se recupera sozinho e é configurado e atualizado à distância. Dá pra rodar sem leitor, com simulador. Veja o [README](platform/README.md).
+O RFID Hub: junta tudo num serviço com painel web. Transforma leituras cruas em eventos (entrou, mudou de zona, saiu), filtra o que não interessa, avisa quando algo está estranho e entrega pra sua API com fila em disco. O leitor pode rodar só um programa enxuto que fornece leituras (`rfid-edge`), que se recupera sozinho e é configurado e atualizado à distância. Dá pra rodar sem leitor, com simulador, e gerar pacotes prontos pra instalar. Veja o [README](platform/README.md).
 
 ## Troubleshooting
 

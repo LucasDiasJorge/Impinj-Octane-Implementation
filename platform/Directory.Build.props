@@ -5,5 +5,7 @@
     <Nullable>enable</Nullable>
     <!-- Permite rodar em máquinas que só têm um runtime mais novo (ex.: .NET 10 LTS). -->
     <RollForward>Major</RollForward>
+    <!-- Da central e do edge. Cada release precisa de um número novo: ./release.sh 1.1.0 -->
+    <Version>1.0.0</Version>
   </PropertyGroup>
 </Project>
