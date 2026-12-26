@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json.schemastore.org/launchsettings.json",
+  "profiles": {
+    "Demo": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "Edge__CentralUrl": "http://localhost:5080"
+      }
+    }
+  }
+}

@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Rfid.Platform.Edge</RootNamespace>
+    <AssemblyName>rfid-edge</AssemblyName>
+    <!-- O leitor embarcado não traz ICU. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!-- No leitor não há .NET instalado: publicar para um sistema gera um arquivo só, com tudo dentro. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="9.0.23" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rfid.Platform.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rfid.Platform.Readers\Rfid.Platform.Readers.csproj" />
+  </ItemGroup>
+
+  <!-- Pacote para a atualização à distância, no formato que EdgePackage confere. -->
+  <Target Name="PackEdge" AfterTargets="Publish" DependsOnTargets="CollectNotices" Condition="'$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <EdgePackageFolder>$(MSBuildProjectDirectory)/$(IntermediateOutputPath)pacote/</EdgePackageFolder>
+      <EdgePackageFile>$(MSBuildProjectDirectory)/../../pacotes/rfid-edge-$(Version)-$(RuntimeIdentifier).zip</EdgePackageFile>
+      <EdgeProgram>$(AssemblyName)</EdgeProgram>
+      <EdgeProgram Condition="$(RuntimeIdentifier.StartsWith('win'))">$(AssemblyName).exe</EdgeProgram>
+    </PropertyGroup>
+    <RemoveDir Directories="$(EdgePackageFolder)" />
+    <Copy SourceFiles="$(PublishDir)$(EdgeProgram);$(MSBuildProjectDirectory)/rfid-edge.exemplo.json;@(ThirdPartyNotice)" DestinationFolder="$(EdgePackageFolder)" />
+    <WriteLinesToFile File="$(EdgePackageFolder)rfid-edge.pacote.json" Overwrite="true"
+                      Lines="{ &quot;version&quot;: &quot;$(Version)&quot;, &quot;runtime&quot;: &quot;$(RuntimeIdentifier)&quot; }" />
+    <MakeDir Directories="$(MSBuildProjectDirectory)/../../pacotes" />
+    <ZipDirectory SourceDirectory="$(EdgePackageFolder)" DestinationFile="$(EdgePackageFile)" Overwrite="true" />
+    <Message Importance="high" Text="Pacote para a central: $([System.IO.Path]::GetFullPath('$(EdgePackageFile)'))" />
+  </Target>
+
+</Project>

@@ -1,0 +1,9 @@
+<Project>
+  <!-- Vão dentro dos pacotes, que levam estes componentes junto. -->
+  <Target Name="CollectNotices" DependsOnTargets="ResolveFrameworkReferences">
+    <ItemGroup>
+      <ThirdPartyNotice Include="$(MSBuildThisFileDirectory)LICENCAS.txt" />
+      <ThirdPartyNotice Include="@(ResolvedRuntimePack->WithMetadataValue('FrameworkName', 'Microsoft.NETCore.App')->'%(PackageDirectory)/THIRD-PARTY-NOTICES.TXT')" />
+    </ItemGroup>
+  </Target>
+</Project>

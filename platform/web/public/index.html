@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RFID Hub</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="sinapse/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="sinapse/sinapse.css">
+  <link rel="stylesheet" href="sinapse/components.css">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="app.css">
+  <script src="sinapse/theme-boot.js"></script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <div class="layout" id="layout">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#/painel">
+        <img src="favicon.svg" width="32" height="32" alt="">
+        <span class="brand-text"><b>RFID Hub</b><span id="site">Conectando</span></span>
+      </a>
+      <nav class="nav" id="nav" aria-label="Principal"></nav>
+      <div class="health" id="health" role="status"></div>
+    </aside>
+
+    <div class="stage" id="stage">
+      <header class="topbar">
+        <button class="icon-btn" id="toggle-sidebar" type="button" title="Mostrar ou esconder o menu (Ctrl+\)" aria-label="Menu" aria-pressed="true"></button>
+        <button class="command" id="open-palette" type="button" aria-label="Buscar telas, relatórios e ações">
+          <span class="command-icon"></span><span class="command-label">Buscar telas, relatórios e ações</span><kbd>Ctrl K</kbd>
+        </button>
+        <span class="spacer"></span>
+        <span class="live" id="connection" role="status"><span class="state-dot"></span><span class="live-text">Conectando</span></span>
+        <button class="icon-btn" id="toggle-theme" type="button" aria-label="Trocar o tema"></button>
+        <a class="btn" id="quick-add" href="#/filtro/nova"><span class="quick-label">Nova regra</span></a>
+      </header>
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <dialog id="dialog" class="dialog"></dialog>
+</body>
+</html>
