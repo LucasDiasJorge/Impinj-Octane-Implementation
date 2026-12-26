@@ -13,7 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\src\Impinj.Helpers\Impinj.Helpers.csproj" />
+    <ProjectReference Include="..\..\src\Impinj.Helpers\Impinj.Helpers.csproj" />
   </ItemGroup>
 
 </Project>
