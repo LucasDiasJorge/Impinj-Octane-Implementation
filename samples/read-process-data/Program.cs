@@ -1,98 +1,74 @@
-﻿using Impinj.OctaneSdk;
+using Impinj.OctaneSdk;
+using Impinj.Samples;
 
 namespace ReadProcessData;
 
+/// <summary>
+/// O básico do SDK, passo a passo: conectar, configurar, ler e encerrar.
+/// Os outros samples fazem o mesmo com o ReaderSession, que encurta esta parte.
+/// </summary>
 internal static class Program
 {
-    private const string ReaderIp = "10.0.1.122";
-    private const double TransmitPower = 30.0;
-    private const ushort ActiveAntenna = 4;
-
-    public static void Main()
+    public static int Main(string[] args)
     {
-        ImpinjReader reader = new ImpinjReader();
+        return Sample.Run(args, "<leitor> [--antenas 1] [--potencia 20]", Read);
+    }
+
+    private static void Read(SampleArgs args)
+    {
+        ReaderConfig config = args.Reader(transmitPower: 20);
+        ImpinjReader reader = new();
+
+        Console.WriteLine($"Conectando em {config.Hostname}...");
+        reader.Connect(config.Hostname);
 
         try
         {
-            ConnectToReader(reader);
-            ConfigureReader(reader);
-            RegisterTagHandler(reader);
-            StartReading(reader);
+            reader.ApplySettings(CreateSettings(reader, config));
+            reader.TagsReported += OnTagsReported;
+            reader.Start();
 
-            WaitForUserInput();
+            Console.WriteLine("Lendo tags... Pressione ENTER para parar.");
+            Console.ReadLine();
 
-            StopAndDisconnect(reader);
+            reader.Stop();
         }
-        catch (OctaneSdkException exception)
+        finally
         {
-            Console.WriteLine($"Erro SDK: {exception.Message}");
-        }
-        catch (Exception exception)
-        {
-            Console.WriteLine($"Erro: {exception.Message}");
+            reader.Disconnect();
         }
     }
 
-    private static void ConnectToReader(ImpinjReader reader)
-    {
-        Console.WriteLine("Conectando ao leitor...");
-        reader.Connect(ReaderIp);
-    }
-
-    private static void ConfigureReader(ImpinjReader reader)
+    private static Settings CreateSettings(ImpinjReader reader, ReaderConfig config)
     {
         Settings settings = reader.QueryDefaultSettings();
-        
+
+        // Individual: um aviso por leitura. O SDK só preenche os campos pedidos aqui.
         settings.Report.Mode = ReportMode.Individual;
         settings.Report.IncludeAntennaPortNumber = true;
+        settings.Report.IncludePeakRssi = true;
         settings.Report.IncludeFirstSeenTime = true;
-        settings.Session = 1;
-        
+        settings.Session = config.Session;
+
+        // Por padrão o SDK liga todas as antenas, na potência máxima.
         settings.Antennas.DisableAll();
-        settings.Antennas.GetAntenna(ActiveAntenna).IsEnabled = true;
-        settings.Antennas.GetAntenna(ActiveAntenna).TxPowerInDbm = TransmitPower;
 
-        reader.ApplySettings(settings);
-    }
+        foreach (ushort port in config.EnabledAntennas)
+        {
+            AntennaConfig antenna = settings.Antennas.GetAntenna(port);
+            antenna.IsEnabled = true;
+            antenna.TxPowerInDbm = config.TransmitPower;
+        }
 
-    private static void RegisterTagHandler(ImpinjReader reader)
-    {
-        reader.TagsReported += OnTagsReported;
+        return settings;
     }
 
     private static void OnTagsReported(ImpinjReader sender, TagReport report)
     {
         foreach (Tag tag in report)
         {
-            PrintTagInfo(tag);
+            Console.WriteLine(
+                $"EPC: {tag.Epc} | Antena: {tag.AntennaPortNumber} | {tag.PeakRssiInDbm:0.0} dBm | {tag.FirstSeenTime.LocalDateTime:HH:mm:ss.fff}");
         }
     }
-
-    private static void PrintTagInfo(Tag tag)
-    {
-        string epc = tag.Epc.ToString();
-        ushort antenna = tag.AntennaPortNumber;
-        string timestamp = tag.FirstSeenTime.ToString();
-
-        Console.WriteLine($"EPC: {epc} | Antena: {antenna} | {timestamp}");
-    }
-
-    private static void StartReading(ImpinjReader reader)
-    {
-        reader.Start();
-        Console.WriteLine("Lendo tags... Pressione ENTER pra parar.");
-    }
-
-    private static void WaitForUserInput()
-    {
-        Console.ReadLine();
-    }
-
-    private static void StopAndDisconnect(ImpinjReader reader)
-    {
-        reader.Stop();
-        reader.Disconnect();
-    }
 }
-
-

@@ -24,7 +24,7 @@ public class TagCallbackService : ITagCallbackService
     {
         foreach (Tag tag in report)
         {
-            if (_filterDictionary.ShouldReportTag(tag.Epc.ToString()))
+            if (_filterDictionary.ShouldReportTag(tag.Epc.ToHexString()))
             {
                 _httpClientQueueService.Enqueue(tag);
             }

@@ -1,80 +1,62 @@
-﻿using System.Text;
-using System.Text.Json;
+using System.Net.Http.Json;
 using Impinj.OctaneSdk;
-using Microsoft.Extensions.Configuration;
 using Service.Services.HttpService.Interfaces;
 
 namespace Service.Services.HttpService;
 
-public class HttpClientService : IHttpClientService
+public sealed class HttpClientService : IHttpClientService, IDisposable
 {
-    
-    private readonly string url;
-    
-    public HttpClientService(string url)
+    private const ulong MicrosecondsPerSecond = 1_000_000;
+
+    private readonly HttpClient _client = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private readonly string _url;
+
+    public HttpClientService(string url, string? apiKey)
     {
-        this.url = url;
+        _url = url;
+
+        if (!string.IsNullOrEmpty(apiKey))
+        {
+            _client.DefaultRequestHeaders.Add("X-API-KEY", apiKey);
+        }
     }
 
-    public async Task<bool> SendTagToApiAsync(Tag tag)
+    public async Task<bool> SendTagToApiAsync(Tag tag, CancellationToken cancellationToken)
     {
+        var body = new
+        {
+            data = new[]
+            {
+                new
+                {
+                    epc = tag.Epc.ToString(),
+                    antenna = tag.AntennaPortNumber,
+                    timestamp = tag.FirstSeenTime.Utc / MicrosecondsPerSecond
+                }
+            }
+        };
+
         try
         {
-            using HttpClient client = new();
+            using HttpResponseMessage response = await _client.PostAsJsonAsync(_url, body, cancellationToken);
 
-            client.DefaultRequestHeaders.Add("X-API-KEY", "application/json");
-            
-            var requestData = new
+            if (!response.IsSuccessStatusCode)
             {
-                data = new[]
-                {
-                    new
-                    {
-                        epc = tag.Epc.ToString(),
-                        antenna = tag.AntennaPortNumber,
-                        timestamp = tag.FirstSeenTime.Utc / 1000000,
-                    }
-                }
-            };
-
-            //Console.WriteLine(tagData);
-
-            var json = JsonSerializer.Serialize(requestData, new JsonSerializerOptions { WriteIndented = true });
-            var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-            //Console.WriteLine($"Sent to API: {json}");
-
-            var response = await client.PostAsync(url, content);
-            string responseBody = await response.Content.ReadAsStringAsync(); // Obtém o corpo da resposta
-
-            if (response.IsSuccessStatusCode)
-            {
-                //Console.WriteLine($"✔ Tag {tag.Epc} reported successfully!");
-                return true;
+                Console.WriteLine($"A API respondeu {(int)response.StatusCode} para {tag.Epc}");
             }
-            else
-            {
-                Console.WriteLine($"❌ Error while report {tag.Epc}");
-                Console.WriteLine($"Status Code: {response.StatusCode} ({(int)response.StatusCode})");
-                Console.WriteLine($"Response Headers: {response.Headers}");
-                Console.WriteLine($"Response Body: {responseBody}");
-                Console.WriteLine($"Posting Body: {json}");
-            }
-        }
-        catch (HttpRequestException httpEx)
-        {
-            Console.WriteLine($"❗ Error HTTP: {httpEx.Message}");
-        }
-        catch (TaskCanceledException tcEx)
-        {
-            Console.WriteLine($"⏳ Timeout or request was cancelled: {tcEx.Message}");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"⚠ Non mapped error during request: {ex.Message}");
-        }
-        return false;
 
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException
+            && !cancellationToken.IsCancellationRequested)
+        {
+            Console.WriteLine($"Não deu para enviar {tag.Epc}: {exception.Message}");
+            return false;
+        }
     }
-    
+
+    public void Dispose()
+    {
+        _client.Dispose();
+    }
 }

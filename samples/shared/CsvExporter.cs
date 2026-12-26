@@ -1,13 +1,13 @@
 using System.Text;
 
-namespace Impinj.Helpers;
+namespace Impinj.Samples;
 
 /// <summary>
 /// Exportador de dados de tags para formato CSV.
 /// </summary>
 public static class CsvExporter
 {
-    private const string CsvHeader = "EPC,Antena,Primeira Leitura,Ultima Leitura,Total Leituras";
+    private const string CsvHeader = "EPC,Antena,Primeira Leitura (UTC),Ultima Leitura (UTC),Total Leituras";
     private const string DateTimeFormat = "yyyy-MM-dd HH:mm:ss";
 
     public static void Export(string path, IEnumerable<TagStats> tags)

@@ -1,169 +1,95 @@
-﻿using Impinj.Helpers.Models;
-using Impinj.OctaneSdk;
-using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using Impinj.Helpers;
+using Impinj.OctaneSdk;
+using Impinj.Samples;
 
 namespace ReportServerRule;
 
 /// <summary>
-/// Envia leituras de tags para API REST com debounce.
-/// Mesma tag só é reportada novamente após intervalo configurado.
+/// Envia as leituras para uma API REST, sem repetir a mesma tag antes do intervalo.
+/// Se a API estiver fora, a leitura se perde: para guardar e tentar de novo, veja o sample structured.
 /// </summary>
 internal static class Program
 {
-    private const string ReaderIp = "10.0.1.122";
-    private const string ApiUrl = "http://localhost:8892/api/v2/reader/read/serial";
-    private const string BearerToken = "<TOKEN>";
-    private const int DebounceSeconds = 5;
-    private const double TransmitPower = 24.0;
+    /// <summary>Por variável de ambiente, para o segredo não ficar no histórico do terminal.</summary>
+    private const string TokenVariable = "API_TOKEN";
 
-    private static readonly ConcurrentDictionary<string, DateTime> LastReportTimes = new();
-
-    public static void Main()
+    public static int Main(string[] args)
     {
-        ImpinjReader reader = new ImpinjReader();
+        return Sample.Run(args, "<leitor> --url http://localhost:8892/api/v2/reader/read/serial [--intervalo 5] [--antenas 1] [--potencia 24]", Report);
+    }
 
-        try
+    private static void Report(SampleArgs args)
+    {
+        ReaderConfig config = args.Reader(transmitPower: 24);
+        ApiConfig api = new()
         {
-            ConnectToReader(reader);
-            ConfigureReader(reader);
-            RegisterTagHandler(reader);
-            StartReading(reader);
+            Url = args.Required("--url"),
+            BearerToken = Environment.GetEnvironmentVariable(TokenVariable),
+            DebounceSeconds = (int)args.Number("--intervalo", 5)
+        };
 
-            WaitForUserInput();
+        using HttpClient client = CreateClient(api);
+        TagDebouncer debouncer = new(api.DebounceSeconds);
 
-            StopAndDisconnect(reader);
-        }
-        catch (OctaneSdkException exception)
+        using ReaderSession session = new();
+        session.Connect(config.Hostname)
+            .Configure(CommonSettings.BasicRead(config))
+            .OnTagsReported((_, report) => SendNew(client, api, debouncer, report))
+            .Start()
+            .WaitForEnter($"Enviando leituras para {api.Url}... Pressione ENTER para parar.");
+    }
+
+    private static HttpClient CreateClient(ApiConfig api)
+    {
+        if (!Uri.TryCreate(api.Url, UriKind.Absolute, out Uri? url) || !url.Scheme.StartsWith("http", StringComparison.Ordinal))
         {
-            Console.WriteLine($"Erro SDK: {exception.Message}");
+            throw new SampleUsageException($"\"{api.Url}\" não é um endereço http ou https.");
         }
-        catch (Exception exception)
+
+        HttpClient client = new() { Timeout = TimeSpan.FromSeconds(api.TimeoutSeconds) };
+
+        if (!string.IsNullOrEmpty(api.BearerToken))
         {
-            Console.WriteLine($"Erro: {exception.Message}");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", api.BearerToken);
         }
+
+        return client;
     }
 
-    private static void ConnectToReader(ImpinjReader reader)
-    {
-        Console.WriteLine("Conectando ao leitor...");
-        reader.Connect(ReaderIp);
-    }
-
-    private static void ConfigureReader(ImpinjReader reader)
-    {
-        Settings settings = reader.QueryDefaultSettings();
-
-        settings.Report.Mode = ReportMode.Individual;
-        settings.Report.IncludeFirstSeenTime = true;
-
-        settings.Antennas.GetAntenna(1).IsEnabled = true;
-        settings.Antennas.GetAntenna(1).TxPowerInDbm = TransmitPower;
-
-        reader.ApplySettings(settings);
-    }
-
-    private static void RegisterTagHandler(ImpinjReader reader)
-    {
-        reader.TagsReported += OnTagsReported;
-    }
-
-    private static async void OnTagsReported(ImpinjReader sender, TagReport report)
+    private static void SendNew(HttpClient client, ApiConfig api, TagDebouncer debouncer, TagReport report)
     {
         foreach (Tag tag in report)
         {
-            string epc = tag.Epc.ToString();
-
-            if (ShouldReportTag(epc))
+            TagPayload payload = new()
             {
-                await SendTagToApiAsync(tag);
+                Epc = tag.Epc.ToString(),
+                Antenna = tag.AntennaPortNumber,
+                Timestamp = tag.FirstSeenTime.Utc,
+                Rssi = tag.PeakRssiInDbm
+            };
+
+            if (debouncer.ShouldReport(payload.Epc))
+            {
+                // Sem esperar: uma API lenta não pode segurar as leituras seguintes.
+                _ = SendAsync(client, api.Url, payload);
             }
         }
     }
 
-    private static bool ShouldReportTag(string epc)
+    private static async Task SendAsync(HttpClient client, string url, TagPayload payload)
     {
-        DateTime now = DateTime.UtcNow;
-
-        if (LastReportTimes.TryGetValue(epc, out DateTime lastReportTime))
-        {
-            TimeSpan timeSinceLastReport = now - lastReportTime;
-
-            if (timeSinceLastReport.TotalSeconds < DebounceSeconds)
-            {
-                return false;
-            }
-        }
-
-        LastReportTimes[epc] = now;
-        return true;
-    }
-
-    private static async Task SendTagToApiAsync(Tag tag)
-    {
-        string epc = tag.Epc.ToString();
-
         try
         {
-            TagPayload payload = CreatePayload(tag);
-            HttpResponseMessage response = await PostToApiAsync(payload);
-
-            LogApiResponse(epc, response);
+            using HttpResponseMessage response = await client.PostAsJsonAsync(url, payload);
+            Console.WriteLine(response.IsSuccessStatusCode
+                ? $"[OK] {payload.Epc}"
+                : $"[ERRO] {payload.Epc} - a API respondeu {(int)response.StatusCode}");
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
         {
-            Console.WriteLine($"[ERRO] {epc} - {exception.Message}");
+            Console.WriteLine($"[ERRO] {payload.Epc} - {exception.Message}");
         }
-    }
-
-    private static TagPayload CreatePayload(Tag tag)
-    {
-        return new TagPayload
-        {
-            Epc = tag.Epc.ToString(),
-            Antenna = tag.AntennaPortNumber,
-            Timestamp = tag.FirstSeenTime.Utc,
-            Rssi = tag.PeakRssiInDbm
-        };
-    }
-
-    private static async Task<HttpResponseMessage> PostToApiAsync(TagPayload payload)
-    {
-        using HttpClient httpClient = new HttpClient();
-        httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken);
-
-        HttpResponseMessage response = await httpClient.PostAsJsonAsync(ApiUrl, payload);
-        return response;
-    }
-
-    private static void LogApiResponse(string epc, HttpResponseMessage response)
-    {
-        if (response.IsSuccessStatusCode)
-        {
-            Console.WriteLine($"[OK] {epc}");
-        }
-        else
-        {
-            int statusCode = (int)response.StatusCode;
-            Console.WriteLine($"[ERRO] {epc} - Status: {statusCode}");
-        }
-    }
-
-    private static void StartReading(ImpinjReader reader)
-    {
-        reader.Start();
-        Console.WriteLine("Enviando leituras pra API... Pressione ENTER pra parar.");
-    }
-
-    private static void WaitForUserInput()
-    {
-        Console.ReadLine();
-    }
-
-    private static void StopAndDisconnect(ImpinjReader reader)
-    {
-        reader.Stop();
-        reader.Disconnect();
     }
 }

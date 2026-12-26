@@ -1,4 +1,4 @@
-namespace Impinj.Helpers.Models;
+namespace Impinj.Samples;
 
 /// <summary>
 /// Configurações do leitor RFID.
@@ -9,5 +9,5 @@ public sealed class ReaderConfig
     public double TransmitPower { get; init; } = 20.0;
     public double ReceiveSensitivity { get; init; } = -70.0;
     public ushort[] EnabledAntennas { get; init; } = [1];
-    public int Session { get; init; } = 1;
+    public ushort Session { get; init; } = 1;
 }

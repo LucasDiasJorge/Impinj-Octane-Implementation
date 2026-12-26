@@ -1,106 +1,43 @@
-﻿using Impinj.OctaneSdk;
+using Impinj.Helpers;
+using Impinj.OctaneSdk;
+using Impinj.Samples;
 
 namespace NearAtHand;
 
 /// <summary>
-/// Leitura com FastID - captura TID junto com EPC.
-/// O TID é o identificador único de fábrica, imutável.
+/// Leitura com FastID: o TID vem junto com o EPC.
+/// O TID é o identificador gravado pelo fabricante do chip, e não muda.
 /// </summary>
 internal static class Program
 {
-    private const string ReaderIp = "10.0.1.173";
-    private const double TransmitPower = 20.0;
-    private const ushort ActiveAntenna = 3;
-
-    public static void Main()
+    public static int Main(string[] args)
     {
-        ImpinjReader reader = new ImpinjReader();
-
-        try
-        {
-            ConnectToReader(reader);
-            ConfigureReaderWithFastId(reader);
-            RegisterTagHandler(reader);
-            StartReading(reader);
-
-            WaitForUserInput();
-
-            StopAndDisconnect(reader);
-        }
-        catch (OctaneSdkException exception)
-        {
-            Console.WriteLine($"Erro SDK: {exception.Message}");
-        }
-        catch (Exception exception)
-        {
-            Console.WriteLine($"Erro: {exception.Message}");
-        }
+        return Sample.Run(args, "<leitor> [--antenas 1] [--potencia 20]", Read);
     }
 
-    private static void ConnectToReader(ImpinjReader reader)
+    private static void Read(SampleArgs args)
     {
-        Console.WriteLine("Conectando ao leitor...");
-        reader.Connect(ReaderIp);
-    }
+        ReaderConfig config = args.Reader(transmitPower: 20);
 
-    private static void ConfigureReaderWithFastId(ImpinjReader reader)
-    {
-        Settings settings = reader.QueryDefaultSettings();
-
-        settings.Report.Mode = ReportMode.Individual;
-        settings.Report.IncludeAntennaPortNumber = true;
-        settings.Report.IncludeFirstSeenTime = true;
-        settings.Report.IncludeFastId = true;
-        settings.Session = 1;
-
-        settings.Antennas.DisableAll();
-        settings.Antennas.GetAntenna(ActiveAntenna).IsEnabled = true;
-        settings.Antennas.GetAntenna(ActiveAntenna).TxPowerInDbm = TransmitPower;
-
-        reader.ApplySettings(settings);
-    }
-
-    private static void RegisterTagHandler(ImpinjReader reader)
-    {
-        reader.TagsReported += OnTagsReported;
+        using ReaderSession session = new();
+        session.Connect(config.Hostname)
+            .Configure(CommonSettings.WithFastId(config))
+            .OnTagsReported(OnTagsReported)
+            .Start()
+            .WaitForEnter("Lendo tags com TID... Pressione ENTER para parar.");
     }
 
     private static void OnTagsReported(ImpinjReader sender, TagReport report)
     {
         foreach (Tag tag in report)
         {
-            PrintTagWithTid(tag);
+            // Nem todo chip tem FastID.
+            string tid = tag.IsFastIdPresent ? tag.Tid.ToHexWordString() : "não informado";
+
+            Console.WriteLine($"EPC: {tag.Epc}");
+            Console.WriteLine($"TID: {tid}");
+            Console.WriteLine($"Antena: {tag.AntennaPortNumber}");
+            Console.WriteLine("---");
         }
     }
-
-    private static void PrintTagWithTid(Tag tag)
-    {
-        string epc = tag.Epc.ToString();
-        string tid = tag.Tid.ToHexWordString();
-        ushort antenna = tag.AntennaPortNumber;
-
-        Console.WriteLine($"EPC: {epc}");
-        Console.WriteLine($"TID: {tid}");
-        Console.WriteLine($"Antena: {antenna}");
-        Console.WriteLine("---");
-    }
-
-    private static void StartReading(ImpinjReader reader)
-    {
-        reader.Start();
-        Console.WriteLine("Lendo tags com TID... Pressione ENTER pra parar.");
-    }
-
-    private static void WaitForUserInput()
-    {
-        Console.ReadLine();
-    }
-
-    private static void StopAndDisconnect(ImpinjReader reader)
-    {
-        reader.Stop();
-        reader.Disconnect();
-    }
 }
-
-

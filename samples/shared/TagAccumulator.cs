@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Impinj.OctaneSdk;
 
-namespace Impinj.Helpers;
+namespace Impinj.Samples;
 
 /// <summary>
 /// Acumulador de tags únicas com estatísticas de leitura.
@@ -17,24 +17,28 @@ public sealed class TagAccumulator
     public TagAccumulator(string? prefixFilter = null)
     {
         _tags = new ConcurrentDictionary<string, TagStats>();
-        _prefixFilter = prefixFilter;
+        _prefixFilter = prefixFilter is null ? null : EpcText.Normalize(prefixFilter);
     }
 
+    /// <returns>Verdadeiro na primeira vez que esta tag aparece.</returns>
     public bool Add(Tag tag)
     {
-        string epc = tag.Epc.ToString();
+        string epc = tag.Epc.ToHexString();
 
-        if (!MatchesPrefixFilter(epc))
+        if (epc.Length == 0 || !MatchesPrefixFilter(epc))
         {
             return false;
         }
 
-        _tags.AddOrUpdate(
-            epc,
-            _ => CreateNewTagStats(tag, epc),
-            (_, existing) => UpdateExistingTagStats(existing));
+        // Quem chama é sempre a linha de execução do SDK, uma leitura por vez.
+        if (_tags.TryGetValue(epc, out TagStats? existing))
+        {
+            existing.LastSeen = DateTime.UtcNow;
+            existing.SeenCount += CountReads(tag);
+            return false;
+        }
 
-        return true;
+        return _tags.TryAdd(epc, CreateNewTagStats(tag, epc));
     }
 
     public void Clear()
@@ -59,16 +63,14 @@ public sealed class TagAccumulator
             Epc = epc,
             FirstSeen = DateTime.UtcNow,
             LastSeen = DateTime.UtcNow,
-            SeenCount = 1,
+            SeenCount = CountReads(tag),
             Antenna = tag.AntennaPortNumber
         };
     }
 
-    private static TagStats UpdateExistingTagStats(TagStats existing)
+    private static int CountReads(Tag tag)
     {
-        existing.LastSeen = DateTime.UtcNow;
-        existing.SeenCount++;
-        return existing;
+        return tag.IsSeenCountPresent ? tag.TagSeenCount : 1;
     }
 }
 

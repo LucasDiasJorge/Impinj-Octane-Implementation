@@ -1,177 +1,82 @@
-﻿using Impinj.OctaneSdk;
+using Impinj.Helpers;
+using Impinj.OctaneSdk;
+using Impinj.Samples;
 
 namespace GpoFindTag;
 
 /// <summary>
-/// Ativa GPO quando encontra tags específicas.
-/// Útil pra acionar cancelas, alarmes, LEDs, etc.
+/// Ativa uma saída (GPO) quando encontra tags específicas.
+/// Útil para acionar cancelas, alarmes, LEDs etc. Também mostra as mudanças nas entradas (GPI).
 /// </summary>
 internal static class Program
 {
-    private const string ReaderIp = "10.0.1.151";
-    private const double TransmitPower = 10.0;
-    private const int GpoPulseDurationMs = 2000;
+    private const int PulseDurationMs = 2000;
     private const ushort GpoPort = 1;
-
-    private static readonly HashSet<string> TargetTags = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "CC00 0000 0002 2024 0001 5011",
-        "E280 1190 A503 0068 DEE2 4611",
-        "E280 1190 A503 0063 9EF8 11E2"
-    };
 
     private static readonly SemaphoreSlim GpoLock = new(1, 1);
 
-    public static void Main()
+    public static int Main(string[] args)
     {
-        ImpinjReader reader = new ImpinjReader();
-
-        try
-        {
-            ConnectToReader(reader);
-            ConfigureReader(reader);
-            RegisterEventHandlers(reader);
-            StartReading(reader);
-
-            WaitForUserInput();
-
-            StopAndDisconnect(reader);
-        }
-        catch (OctaneSdkException exception)
-        {
-            Console.WriteLine($"Erro SDK: {exception.Message}");
-        }
-        catch (Exception exception)
-        {
-            Console.WriteLine($"Erro: {exception.Message}");
-        }
+        return Sample.Run(args, "<leitor> --tags E28011606000020400001234,E2801160... [--antenas 1] [--potencia 10]", Watch);
     }
 
-    private static void ConnectToReader(ImpinjReader reader)
+    private static void Watch(SampleArgs args)
     {
-        Console.WriteLine("Conectando ao leitor...");
-        reader.Connect(ReaderIp);
+        ReaderConfig config = args.Reader(transmitPower: 10);
+        HashSet<string> targets = args.Required("--tags").Split(',').Select(EpcText.Normalize).ToHashSet();
+
+        using ReaderSession session = new();
+        session.Connect(config.Hostname)
+            .Configure(CommonSettings.BasicRead(config) + (settings => settings.Gpis.EnableAll()))
+            .OnGpiChanged((_, gpi) => Console.WriteLine($"GPI {gpi.PortNumber} -> {gpi.State}"))
+            .OnTagsReported((reader, report) => LookForTargets(reader, report, targets))
+            .Start()
+            .WaitForEnter($"Procurando {targets.Count} tag(s)... Pressione ENTER para parar.");
+
+        // Se parar no meio de um pulso, a cancela não pode ficar aberta.
+        session.Reader.SetGpo(GpoPort, false);
     }
 
-    private static void ConfigureReader(ImpinjReader reader)
-    {
-        Settings settings = reader.QueryDefaultSettings();
-
-        settings.Report.Mode = ReportMode.Individual;
-        settings.Report.IncludeAntennaPortNumber = true;
-        settings.Report.IncludeFirstSeenTime = true;
-        settings.Session = 1;
-        settings.Gpis.EnableAll();
-
-        ConfigureAntennas(settings);
-
-        reader.ApplySettings(settings);
-    }
-
-    private static void ConfigureAntennas(Settings settings)
-    {
-        settings.Antennas.DisableAll();
-
-        settings.Antennas.GetAntenna(1).IsEnabled = true;
-        settings.Antennas.GetAntenna(1).TxPowerInDbm = TransmitPower;
-
-        settings.Antennas.GetAntenna(3).IsEnabled = true;
-        settings.Antennas.GetAntenna(3).TxPowerInDbm = TransmitPower;
-    }
-
-    private static void RegisterEventHandlers(ImpinjReader reader)
-    {
-        reader.GpiChanged += OnGpiChanged;
-        reader.TagsReported += OnTagsReported;
-    }
-
-    private static void OnGpiChanged(ImpinjReader sender, GpiEvent gpiEvent)
-    {
-        ushort portNumber = gpiEvent.PortNumber;
-        bool state = gpiEvent.State;
-        Console.WriteLine($"GPI {portNumber} -> {state}");
-    }
-
-    private static async void OnTagsReported(ImpinjReader sender, TagReport report)
+    private static void LookForTargets(ImpinjReader reader, TagReport report, HashSet<string> targets)
     {
         foreach (Tag tag in report)
         {
-            ProcessTag(tag);
+            Console.WriteLine($"EPC: {tag.Epc} | Antena: {tag.AntennaPortNumber}");
 
-            if (IsTargetTag(tag))
+            if (targets.Contains(tag.Epc.ToHexString()))
             {
-                await ActivateGpoPulseAsync(sender);
+                Console.WriteLine($">>> TAG ALVO ENCONTRADA: {tag.Epc}");
+
+                // Sem esperar: as próximas leituras não ficam presas durante o pulso.
+                _ = PulseAsync(reader);
             }
         }
     }
 
-    private static void ProcessTag(Tag tag)
+    private static async Task PulseAsync(ImpinjReader reader)
     {
-        string epc = tag.Epc.ToString();
-        ushort antenna = tag.AntennaPortNumber;
-        Console.WriteLine($"EPC: {epc} | Antena: {antenna}");
-    }
-
-    private static bool IsTargetTag(Tag tag)
-    {
-        string epc = tag.Epc.ToString();
-        bool isTarget = TargetTags.Contains(epc);
-
-        if (isTarget)
+        if (!await GpoLock.WaitAsync(0))
         {
-            Console.WriteLine($">>> TAG ALVO ENCONTRADA: {epc}");
-        }
-
-        return isTarget;
-    }
-
-    private static async Task ActivateGpoPulseAsync(ImpinjReader reader)
-    {
-        bool acquired = await GpoLock.WaitAsync(0);
-
-        if (!acquired)
-        {
-            Console.WriteLine("GPO já ativo, ignorando...");
             return;
         }
 
         try
         {
-            await ExecuteGpoPulseAsync(reader);
+            Console.WriteLine($"GPO {GpoPort} -> HIGH");
+            reader.SetGpo(GpoPort, true);
+
+            await Task.Delay(PulseDurationMs);
+
+            Console.WriteLine($"GPO {GpoPort} -> LOW");
+            reader.SetGpo(GpoPort, false);
+        }
+        catch (OctaneSdkException exception)
+        {
+            Console.Error.WriteLine($"A saída {GpoPort} não respondeu: {exception.Message}");
         }
         finally
         {
             GpoLock.Release();
         }
     }
-
-    private static async Task ExecuteGpoPulseAsync(ImpinjReader reader)
-    {
-        Console.WriteLine($"GPO {GpoPort} -> HIGH");
-        reader.SetGpo(GpoPort, true);
-
-        await Task.Delay(GpoPulseDurationMs);
-
-        Console.WriteLine($"GPO {GpoPort} -> LOW");
-        reader.SetGpo(GpoPort, false);
-    }
-
-    private static void StartReading(ImpinjReader reader)
-    {
-        reader.Start();
-        Console.WriteLine("Procurando tags alvo... Pressione ENTER pra parar.");
-    }
-
-    private static void WaitForUserInput()
-    {
-        Console.ReadLine();
-    }
-
-    private static void StopAndDisconnect(ImpinjReader reader)
-    {
-        reader.Stop();
-        reader.Disconnect();
-    }
 }
-
-

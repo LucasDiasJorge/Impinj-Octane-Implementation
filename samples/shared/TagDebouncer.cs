@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace Impinj.Helpers;
+namespace Impinj.Samples;
 
 /// <summary>
 /// Filtro temporal para evitar reportes duplicados de tags.

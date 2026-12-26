@@ -1,4 +1,4 @@
-namespace Impinj.Helpers.Models;
+namespace ReportServerRule;
 
 /// <summary>
 /// Configurações para integração com API REST.

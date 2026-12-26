@@ -1,56 +1,35 @@
-using Service.Helper;
-using Service.Services.HttpService;
 using Service.Services.HttpService.Interfaces;
 
 namespace Service.Services.TagReporterService;
 
 public class TagReporterService : ITagReporterService
 {
-    
-    private IHttpClientQueueService _httpClientQueueService;
+    private static readonly TimeSpan IdleDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
-    private static int DELAY = 5000;
+    private readonly IHttpClientQueueService _queue;
 
-    public TagReporterService(IHttpClientQueueService httpClientQueueService)
+    public TagReporterService(IHttpClientQueueService queue)
     {
-        _httpClientQueueService = httpClientQueueService;
-    }
-
-    private async Task AwaitDelay()
-    {
-        await Task.Delay(DELAY);
+        _queue = queue;
     }
 
     public async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        Console.WriteLine("Initializing TagReporterService");
-        
-        Task.Run( async () =>
+        try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            while (true)
             {
-
-                bool isNetworkAvailable = await NetworkHelper.IsNetworkAvailableAsync();
-                
-                if (!isNetworkAvailable)
+                // Com a fila andando, envia sem pausa. Se a API falhar, dá um tempo a ela.
+                if (!await _queue.SendNextAsync(stoppingToken))
                 {
-                    if (!_httpClientQueueService.IsEmpty)
-                    {
-                        await _httpClientQueueService.DequeueAsync();
-                    }
-                    else
-                    {
-                        await AwaitDelay();
-                    }
+                    await Task.Delay(_queue.Count == 0 ? IdleDelay : RetryDelay, stoppingToken);
                 }
-                else
-                {
-                    await AwaitDelay();
-                }
-                                
             }
-            
-        }, stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            Console.WriteLine($"Encerrando com {_queue.Count} leitura(s) na fila.");
+        }
     }
-
 }

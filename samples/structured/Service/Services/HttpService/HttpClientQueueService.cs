@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using Impinj.OctaneSdk;
 using Service.Services.HttpService.Interfaces;
 
@@ -8,56 +8,37 @@ public class HttpClientQueueService : IHttpClientQueueService
 {
     private readonly ConcurrentQueue<Tag> _tagsToSend = new();
     private readonly int _maxSize;
-    private readonly HttpClientService _httpClientService;
+    private readonly IHttpClientService _httpClientService;
 
-    public int Count => _tagsToSend.Count;
-
-    public HttpClientQueueService(int maxSize, HttpClientService httpClientService)
+    public HttpClientQueueService(int maxSize, IHttpClientService httpClientService)
     {
         _maxSize = maxSize;
         _httpClientService = httpClientService;
-        Console.WriteLine($"✅ HttpClientQueue initialized with max size: {_maxSize}");
     }
-    
-    public bool IsEmpty => _tagsToSend.Count == 0;
+
+    public int Count => _tagsToSend.Count;
 
     public void Enqueue(Tag tag)
     {
         if (_tagsToSend.Count >= _maxSize)
         {
-            Console.WriteLine($"⚠ Queue is full. Cannot enqueue tag: {tag.Epc}");
+            Console.WriteLine($"Fila cheia, leitura descartada: {tag.Epc}");
             return;
         }
-        
+
         _tagsToSend.Enqueue(tag);
-        Console.WriteLine($"➕ Enqueued tag: {tag.Epc} | Queue size: {_tagsToSend.Count}");
+        Console.WriteLine($"Na fila: {tag.Epc} | Tamanho: {_tagsToSend.Count}");
     }
 
-    public async Task DequeueAsync()
+    public async Task<bool> SendNextAsync(CancellationToken cancellationToken)
     {
-        if (!_tagsToSend.TryPeek(out Tag? tag))
+        // Só sai da fila depois de entregue; se falhar, continua sendo a próxima.
+        if (!_tagsToSend.TryPeek(out Tag? tag) || !await _httpClientService.SendTagToApiAsync(tag, cancellationToken))
         {
-            return;
+            return false;
         }
 
-        try
-        {
-            bool success = await _httpClientService.SendTagToApiAsync(tag);
-
-            if (success)
-            {
-                _tagsToSend.TryDequeue(out _); 
-                //Console.WriteLine($"✔ Successfully reported tag: {tag.Epc} | Remaining queue size: {_tagsToSend.Count}");
-            }
-            else
-            {
-                //Console.WriteLine($"❌ API reporting failed for tag: {tag.Epc}. Keeping in queue...");
-            }
-        }
-        catch (Exception ex)
-        {
-            //Console.WriteLine($"⚠ Unexpected error when sending tag {tag.Epc}: {ex.Message}");
-        }
+        _tagsToSend.TryDequeue(out _);
+        return true;
     }
-
 }
