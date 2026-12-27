@@ -360,7 +360,7 @@ Um `POST` com um lote de eventos:
 
 Com `SigningSecret`, cada entrega leva `X-Rfid-Signature: t=<unix>,v1=<hex>`, em que `v1` é o HMAC-SHA256 de `<t>.<corpo>`. Recuse instantes antigos para evitar reenvio por terceiros.
 
-Já tem uma API recebendo o formato do projeto [structured](../structured/Service/)? Use `"Format": "Legacy"` e ela recebe o mesmo corpo, `{ "data": [{ "epc", "antenna", "timestamp" }] }`.
+Já tem uma API recebendo o formato do projeto [structured](../samples/structured/Service/)? Use `"Format": "Legacy"` e ela recebe o mesmo corpo, `{ "data": [{ "epc", "antenna", "timestamp" }] }`.
 
 ## API
 
